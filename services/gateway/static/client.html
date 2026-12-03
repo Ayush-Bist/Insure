@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-mode="client">
+<head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>InsureCo · My insurance</title>
+<link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+<header class="top"><span class="logo">InsureCo</span><span class="muted">Customer portal</span><span class="who"></span></header>
+<nav class="tabs"></nav>
+<main><section class="view" id="view"></section></main>
+<script src="/static/common.js"></script>
+<script>
+const TABS = [
+  { id: "home", label: "Overview" }, { id: "quote", label: "Get a quote" }, { id: "policies", label: "Policies" },
+  { id: "claims", label: "Claims" }, { id: "billing", label: "Billing" }, { id: "inbox", label: "Inbox" }, { id: "assistant", label: "Ask Ava (AI)" },
+];
+
+const views = {
+  async home(v) {
+    const [me, pols, claims, invs, notes] = await Promise.all([
+      api("customer/customers/me"), api("policy/policies/mine"), api("claims/claims/mine"), api("billing/invoices/mine"), api("notification/notifications/mine")]);
+    const due = invs.filter((i) => i.status === "pending");
+    v.innerHTML = `<h2>Welcome, ${esc(me.full_name)}</h2>
+      <div class="grid">${stat("Active policies", pols.filter((p) => p.status === "active").length)}${stat("Open claims", claims.filter((c) => ["submitted", "under_review"].includes(c.status)).length)}
+      ${stat("Amount due", money(due.reduce((s, i) => s + i.amount, 0)))}${stat("Identity check", me.kyc_status)}</div>
+      <h3>Recent updates</h3>${table(notes.slice(0, 6), [{ label: "When", render: (n) => esc(n.created_at.slice(0, 16).replace("T", " ")) }, { label: "Subject", key: "subject" }, { label: "Message", key: "body" }])}
+      <h3>My profile</h3>
+      <form class="inline" id="profile">
+        <div><label>Full name</label><input name="full_name" value="${esc(me.full_name)}"></div>
+        <div><label>Phone</label><input name="phone" value="${esc(me.phone || "")}"></div>
+        <div><label>Date of birth</label><input name="date_of_birth" type="date" value="${esc(me.date_of_birth || "")}"></div>
+        <div><label>Address</label><input name="address" value="${esc(me.address || "")}"></div>
+        <div><label>Occupation</label><input name="occupation" value="${esc(me.occupation || "")}"></div>
+        <div><button>Save profile</button></div>
+      </form>`;
+    v.querySelector("#profile").onsubmit = async (e) => {
+      e.preventDefault(); const body = formData(e.target);
+      Object.keys(body).forEach((k) => { if (!body[k]) delete body[k]; });
+      await api("customer/customers/me", { method: "PATCH", body }); toast("Profile saved");
+    };
+  },
+
+  async quote(v) {
+    const products = await api("policy/products");
+    const quotes = await api("policy/quotes/mine");
+    v.innerHTML = `<h2>Get a quote</h2>
+      <div class="grid">${products.map((p) => `<div class="card"><b>${esc(p.name)}</b> <span class="chip">${esc(p.line)}</span><p class="small muted">${esc(p.description)}</p><button data-code="${p.code}" class="secondary">Quote this</button></div>`).join("")}</div>
+      <div id="qform"></div>
+      <h3>My quotes</h3>${table(quotes, [
+        { label: "Quote", key: "quote_number" }, { label: "Cover", render: (q) => money(q.coverage_amount) }, { label: "Deductible", render: (q) => money(q.deductible) },
+        { label: "Annual premium", render: (q) => `<b>${money(q.annual_premium)}</b>` }, { label: "Status", render: (q) => chip(q.status) }, { label: "Expires", render: (q) => esc(q.expires_at.slice(0, 10)) },
+        { label: "", render: (q) => q.status === "open" ? `<button data-bind="${q.id}">Buy policy</button>` : "" }])}`;
+    v.onclick = async (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.code) showForm(products.find((p) => p.code === b.dataset.code));
+      if (b.dataset.bind) {
+        b.disabled = true;
+        try { const r = await api(`policy/quotes/${b.dataset.bind}/bind`, { method: "POST" }); toast(`Policy ${r.policy.policy_number} issued`); views.quote(v); } catch { b.disabled = false; }
+      }
+    };
+    const FACTOR_INPUT = { flood_zone: "bool", security_system: "bool", smoker: "bool", destination_region: ["domestic", "europe", "worldwide"] };
+    function showForm(p) {
+      const f = v.querySelector("#qform");
+      f.innerHTML = `<h3>${esc(p.name)}</h3><form class="inline" id="qf">
+        <div><label>Coverage</label><select name="coverage_amount">${p.coverage_options.map((c) => `<option value="${c}">${money(c)}</option>`).join("")}</select></div>
+        <div><label>Deductible</label><select name="deductible">${p.deductible_options.map((c) => `<option value="${c}">${money(c)}</option>`).join("")}</select></div>
+        ${p.required_factors.map((k) => {
+          const t = FACTOR_INPUT[k];
+          const input = t === "bool" ? `<select name="f_${k}"><option value="false">No</option><option value="true">Yes</option></select>`
+            : Array.isArray(t) ? `<select name="f_${k}">${t.map((o) => `<option>${o}</option>`).join("")}</select>` : `<input name="f_${k}" type="number" required>`;
+          return `<div><label>${esc(k.replaceAll("_", " "))}</label>${input}</div>`;
+        }).join("")}
+        <div><button>Calculate premium</button></div></form><div id="qres"></div>`;
+      f.querySelector("#qf").onsubmit = async (e) => {
+        e.preventDefault(); const d = formData(e.target); const factors = {};
+        for (const [k, val] of Object.entries(d)) if (k.startsWith("f_")) factors[k.slice(2)] = val === "true" ? true : val === "false" ? false : isNaN(val) ? val : Number(val);
+        const q = await api("policy/quotes", { method: "POST", body: { product_code: p.code, coverage_amount: Number(d.coverage_amount), deductible: Number(d.deductible), factors } });
+        f.querySelector("#qres").innerHTML = `<div class="card" style="margin-top:10px"><b>${esc(q.quote_number)}</b>: ${money(q.annual_premium)} / year (${money(q.monthly_premium)} / month)
+          ${table(q.breakdown, [{ label: "Rating factor", key: "factor" }, { label: "Multiplier", render: (r) => "× " + r.multiplier }])}
+          <button data-bind="${q.id}">Buy this policy</button></div>`;
+      };
+    }
+  },
+
+  async policies(v) {
+    const pols = await api("policy/policies/mine");
+    v.innerHTML = `<h2>My policies</h2>${table(pols, [
+      { label: "Policy", key: "policy_number" }, { label: "Product", key: "product_name" }, { label: "Cover", render: (p) => money(p.coverage_amount) },
+      { label: "Deductible", render: (p) => money(p.deductible) }, { label: "Premium / yr", render: (p) => money(p.annual_premium) },
+      { label: "Period", render: (p) => `${esc(p.start_date)} → ${esc(p.end_date)}` }, { label: "Status", render: (p) => chip(p.status) },
+      { label: "", render: (p) => p.status === "active" ? `<button class="danger" data-cancel="${p.id}">Cancel</button>` : "" }])}`;
+    v.onclick = async (e) => {
+      const b = e.target.closest("[data-cancel]"); if (!b) return;
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Click again to confirm"; return; }
+      await api(`policy/policies/${b.dataset.cancel}/cancel`, { method: "POST", body: { reason: "Cancelled by customer via portal" } });
+      toast("Policy cancelled"); views.policies(v);
+    };
+  },
+
+  async claims(v) {
+    const [claims, pols] = await Promise.all([api("claims/claims/mine"), api("policy/policies/mine")]);
+    const active = pols.filter((p) => p.status === "active");
+    v.innerHTML = `<h2>Claims</h2>
+      <h3>File a new claim</h3>
+      ${active.length ? `<form class="inline" id="cf">
+        <div><label>Policy</label><select name="policy_id">${active.map((p) => `<option value="${p.id}">${esc(p.policy_number)} · ${esc(p.product_name)}</option>`).join("")}</select></div>
+        <div><label>Type of loss</label><input name="claim_type" placeholder="collision, theft, water_damage…" required></div>
+        <div><label>Incident date</label><input name="incident_date" type="date" required></div>
+        <div><label>Amount claimed</label><input name="amount_claimed" type="number" step="0.01" required></div>
+        <div style="grid-column:1/-1"><label>What happened?</label><textarea name="description" rows="3" required minlength="10"></textarea></div>
+        <div><button>Submit claim</button></div></form>` : `<p class="muted">You need an active policy to file a claim.</p>`}
+      <h3>My claims</h3>${table(claims, [
+        { label: "Claim", key: "claim_number" }, { label: "Policy", key: "policy_number" }, { label: "Type", key: "claim_type" },
+        { label: "Incident", key: "incident_date" }, { label: "Claimed", render: (c) => money(c.amount_claimed) },
+        { label: "Payable", render: (c) => money(c.amount_approved) }, { label: "Status", render: (c) => chip(c.status) }, { label: "Adjuster notes", key: "adjuster_notes" }])}`;
+    const f = v.querySelector("#cf");
+    if (f) f.onsubmit = async (e) => {
+      e.preventDefault(); const d = formData(f);
+      const c = await api("claims/claims", { method: "POST", body: { ...d, policy_id: Number(d.policy_id), amount_claimed: Number(d.amount_claimed) } });
+      toast(`Claim ${c.claim_number} submitted`); views.claims(v);
+    };
+  },
+
+  async billing(v) {
+    const [invs, payouts] = await Promise.all([api("billing/invoices/mine"), api("billing/payouts/mine")]);
+    v.innerHTML = `<h2>Billing</h2>${table(invs, [
+      { label: "Invoice", key: "invoice_number" }, { label: "Policy", key: "policy_number" }, { label: "Description", key: "description" },
+      { label: "Amount", render: (i) => money(i.amount) }, { label: "Due", key: "due_date" }, { label: "Status", render: (i) => chip(i.status) },
+      { label: "", render: (i) => i.status === "pending" ? `<select data-method="${i.id}" style="width:auto"><option>card</option><option>bank_transfer</option><option>upi</option></select> <button data-pay="${i.id}">Pay</button>` : "" }])}
+      <h3>Claim payouts</h3>${table(payouts, [{ label: "Claim", key: "claim_number" }, { label: "Amount", render: (p) => money(p.amount) }, { label: "Status", render: (p) => chip(p.status) }, { label: "Issued", render: (p) => esc(p.created_at.slice(0, 10)) }])}`;
+    v.onclick = async (e) => {
+      const b = e.target.closest("[data-pay]"); if (!b) return;
+      b.disabled = true;
+      const method = v.querySelector(`[data-method="${b.dataset.pay}"]`).value;
+      try { const r = await api(`billing/invoices/${b.dataset.pay}/pay`, { method: "POST", body: { method } }); toast(`Paid · ref ${r.payment_reference}`); views.billing(v); } catch { b.disabled = false; }
+    };
+  },
+
+  async inbox(v) {
+    const notes = await api("notification/notifications/mine");
+    v.innerHTML = `<h2>Inbox</h2>${table(notes, [
+      { label: "", render: (n) => n.read ? "" : chip("new") }, { label: "When", render: (n) => esc(n.created_at.slice(0, 16).replace("T", " ")) },
+      { label: "Subject", key: "subject" }, { label: "Message", key: "body" }, { label: "", render: (n) => n.read ? "" : `<button class="secondary" data-read="${n.id}">Mark read</button>` }])}`;
+    v.onclick = async (e) => { const b = e.target.closest("[data-read]"); if (b) { await api(`notification/notifications/${b.dataset.read}/read`, { method: "POST" }); views.inbox(v); } };
+  },
+
+  assistant: (v) => renderChat(v, {
+    assistantName: "Ava", placeholder: "Ask about your cover, claims, invoices…",
+    suggestions: ["What policies do I have?", "When is my next premium due?", "How do I file a claim?", "What does home insurance exclude?"],
+  }),
+};
+
+setupShell({ role: "client", tabs: TABS, render: (id, v) => { v.onclick = null; return views[id](v); } });
+</script>
+</body>
+</html>

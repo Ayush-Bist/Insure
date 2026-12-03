@@ -1,0 +1,10 @@
+data/
+data_test/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+.venv/
+venv/
+*.db
+.claude/settings.local.json

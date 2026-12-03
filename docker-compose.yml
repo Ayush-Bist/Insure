@@ -1,0 +1,104 @@
+x-service: &service
+  build: .
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &env
+    JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-in-production-0123456789}
+    AUTH_URL: http://auth:8001
+    CUSTOMER_URL: http://customer:8002
+    POLICY_URL: http://policy:8003
+    CLAIMS_URL: http://claims:8004
+    BILLING_URL: http://billing:8005
+    NOTIFICATION_URL: http://notification:8006
+    ASSISTANT_URL: http://assistant:8007
+    KNOWLEDGE_URL: http://knowledge:8008
+  volumes:
+    - insureco-data:/data
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/health')"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+
+services:
+  gateway:
+    <<: *service
+    build: { context: ., args: { SERVICE: gateway } }
+    environment: { <<: *env, SERVICE: gateway, PORT: "8000" }
+    ports: ["8000:8000"]
+    depends_on: [auth, customer, policy, claims, billing, notification, knowledge, assistant]
+
+  auth:
+    <<: *service
+    build: { context: ., args: { SERVICE: auth } }
+    environment: { <<: *env, SERVICE: auth, PORT: "8001", ADMIN_EMAIL: "${ADMIN_EMAIL:-admin@insure.local}", ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin12345}" }
+
+  customer:
+    <<: *service
+    build: { context: ., args: { SERVICE: customer } }
+    environment: { <<: *env, SERVICE: customer, PORT: "8002" }
+
+  policy:
+    <<: *service
+    build: { context: ., args: { SERVICE: policy } }
+    environment: { <<: *env, SERVICE: policy, PORT: "8003" }
+
+  claims:
+    <<: *service
+    build: { context: ., args: { SERVICE: claims } }
+    environment: { <<: *env, SERVICE: claims, PORT: "8004" }
+
+  billing:
+    <<: *service
+    build: { context: ., args: { SERVICE: billing } }
+    environment: { <<: *env, SERVICE: billing, PORT: "8005" }
+
+  notification:
+    <<: *service
+    build: { context: ., args: { SERVICE: notification } }
+    environment: { <<: *env, SERVICE: notification, PORT: "8006" }
+
+  knowledge:
+    <<: *service
+    build: { context: ., args: { SERVICE: knowledge } }
+    environment:
+      <<: *env
+      SERVICE: knowledge
+      PORT: "8008"
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      VECTOR_STORE: ${VECTOR_STORE:-qdrant}
+      QDRANT_URL: ${QDRANT_URL:-}
+      SEARCH_MODE: ${SEARCH_MODE:-vector}
+      BLOB_STORE: ${BLOB_STORE:-local}
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
+      AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-insureco-documents}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-2024-10-21}
+      AZURE_OPENAI_EMBEDDING_DEPLOYMENT: ${AZURE_OPENAI_EMBEDDING_DEPLOYMENT:-}
+      AZURE_OPENAI_EMBEDDING_DIMENSIONS: ${AZURE_OPENAI_EMBEDDING_DIMENSIONS:-}
+
+  assistant:
+    <<: *service
+    build: { context: ., args: { SERVICE: assistant } }
+    environment:
+      <<: *env
+      SERVICE: assistant
+      PORT: "8007"
+      ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-auto}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-claude-opus-5-5}
+      ASSISTANT_EFFORT: ${ASSISTANT_EFFORT:-medium}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-2024-10-21}
+      AZURE_OPENAI_CHAT_DEPLOYMENT: ${AZURE_OPENAI_CHAT_DEPLOYMENT:-}
+      AZURE_OPENAI_REASONING: ${AZURE_OPENAI_REASONING:-false}
+
+volumes:
+  insureco-data:

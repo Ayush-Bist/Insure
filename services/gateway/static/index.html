@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>InsureCo · Sign in</title>
+<link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+<div class="auth-box">
+  <h2>InsureCo</h2>
+  <p class="muted">Sign in to the customer portal or the staff console.</p>
+  <div class="row" style="margin-bottom:10px">
+    <button id="tab-login">Sign in</button><button class="secondary" id="tab-register">Create account</button>
+  </div>
+  <form id="login">
+    <label>Email</label><input name="email" type="email" required />
+    <label>Password</label><input name="password" type="password" required />
+    <div style="margin-top:14px"><button style="width:100%">Sign in</button></div>
+    <p class="small muted">Staff demo: admin@insure.local / admin12345 · Customer demo (after running the seed script): priya@example.com / password123</p>
+  </form>
+  <form id="register" hidden>
+    <label>Full name</label><input name="full_name" required />
+    <label>Email</label><input name="email" type="email" required />
+    <label>Password (min 8 characters)</label><input name="password" type="password" minlength="8" required />
+    <label>Phone</label><input name="phone" />
+    <label>Date of birth</label><input name="date_of_birth" type="date" />
+    <div style="margin-top:14px"><button style="width:100%">Create customer account</button></div>
+  </form>
+  <p class="small muted" id="health"></p>
+</div>
+<script src="/static/common.js"></script>
+<script>
+  const go = (u) => (location.href = u.role === "admin" ? "/admin" : "/client");
+  if (Auth.user()) go(Auth.user());
+  const login = document.getElementById("login"), register = document.getElementById("register");
+  document.getElementById("tab-login").onclick = () => { login.hidden = false; register.hidden = true; };
+  document.getElementById("tab-register").onclick = () => { login.hidden = true; register.hidden = false; };
+  login.onsubmit = async (e) => { e.preventDefault(); const d = await api("auth/login", { method: "POST", body: formData(login) }); Auth.save(d); go(d.user); };
+  register.onsubmit = async (e) => {
+    e.preventDefault(); const body = formData(register);
+    if (!body.phone) delete body.phone; if (!body.date_of_birth) delete body.date_of_birth;
+    const d = await api("auth/register", { method: "POST", body }); Auth.save(d); go(d.user);
+  };
+  fetch("/api/health").then((r) => r.json()).then((h) => {
+    const s = Object.entries(h.services).map(([k, v]) => `${k}: ${v}`).join(" · ");
+    document.getElementById("health").textContent = (h.all_ok ? "All services up — " : "Some services down — ") + s;
+  }).catch(() => {});
+</script>
+</body>
+</html>

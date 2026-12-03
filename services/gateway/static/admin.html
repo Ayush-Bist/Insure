@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en" data-mode="admin">
+<head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>InsureCo · Staff console</title>
+<link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+<header class="top"><span class="logo">InsureCo</span><span class="muted">Staff console</span><span class="who"></span></header>
+<nav class="tabs"></nav>
+<main><section class="view" id="view"></section></main>
+<script src="/static/common.js"></script>
+<script>
+const TABS = [
+  { id: "overview", label: "Overview" }, { id: "claims", label: "Claims queue" }, { id: "customers", label: "Customers" },
+  { id: "policies", label: "Policies" }, { id: "products", label: "Products" }, { id: "billing", label: "Billing" },
+  { id: "aiops", label: "AI ops (harness)" }, { id: "knowledge", label: "Knowledge (RAG)" }, { id: "assistant", label: "Ask Atlas (AI)" }, { id: "users", label: "Staff & users" },
+];
+
+async function claimDetail(v, id) {
+  const c = await api(`claims/claims/${id}`);
+  const box = v.querySelector("#detail");
+  const open = ["submitted", "under_review"].includes(c.status);
+  box.innerHTML = `<div class="card" style="margin-top:14px">
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(c.claim_number)} ${chip(c.status)}</h3><span class="muted">customer #${c.customer_id} · ${esc(c.policy_number)}</span></div>
+    <p>${esc(c.description)}</p>
+    <div class="grid">${stat("Claimed", money(c.amount_claimed))}${stat("Payable", money(c.amount_approved))}${stat("Fraud score", c.fraud_score)}${stat("Incident", c.incident_date)}</div>
+    <h3>Fraud signals</h3>${c.fraud_signals.length ? `<ul>${c.fraud_signals.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : `<p class="muted">None</p>`}
+    <h3>Audit trail</h3>${table(c.events, [{ label: "When", render: (e) => esc(e.created_at.slice(0, 19).replace("T", " ")) }, { label: "Actor", key: "actor" }, { label: "Event", key: "event" }, { label: "Detail", key: "detail" }])}
+    ${open ? `<h3>Decision</h3>
+      <div class="row">${c.status === "submitted" ? `<button class="secondary" id="review">Start review</button>` : ""}</div>
+      <form class="inline" id="decide">
+        <div><label>Decision</label><select name="decision"><option value="approve">approve</option><option value="reject">reject</option></select></div>
+        <div><label>Approved amount (before deductible)</label><input name="amount_approved" type="number" step="0.01" value="${c.amount_claimed}"></div>
+        <div style="grid-column:1/-1"><label>Notes (visible to the customer)</label><textarea name="notes" rows="2" required minlength="3"></textarea></div>
+        <div><button>Record decision</button></div></form>` : `<p class="muted">Adjuster notes: ${esc(c.adjuster_notes || "—")}</p>`}
+  </div>`;
+  const rv = box.querySelector("#review");
+  if (rv) rv.onclick = async () => { await api(`claims/claims/${id}/review`, { method: "POST" }); toast("Review started"); views.claims(v, id); };
+  const f = box.querySelector("#decide");
+  if (f) f.onsubmit = async (e) => {
+    e.preventDefault(); const d = formData(f);
+    await api(`claims/claims/${id}/decision`, { method: "POST", body: { decision: d.decision, notes: d.notes, amount_approved: d.decision === "approve" ? Number(d.amount_approved) : null } });
+    toast("Decision recorded"); views.claims(v, id);
+  };
+}
+
+const views = {
+  async overview(v) {
+    const [pol, clm, bill, cust, feed] = await Promise.all([api("policy/stats"), api("claims/claims/stats"), api("billing/stats"), api("customer/stats"), api("notification/notifications")]);
+    v.innerHTML = `<h2>Book of business</h2>
+      <div class="grid">${stat("Active policies", pol.policies_by_status.active || 0)}${stat("Active premium", money(pol.active_premium))}
+      ${stat("Premium collected", money(bill.premium_collected))}${stat("Outstanding", money(bill.outstanding))}
+      ${stat("Open claims", (clm.by_status.submitted || 0) + (clm.by_status.under_review || 0))}${stat("High-risk open", clm.high_risk_open)}
+      ${stat("Payouts", money(bill.payouts_total))}${stat("Customers", cust.total)}</div>
+      <h3>Active policies by line</h3>${table(Object.entries(pol.active_by_line).map(([line, n]) => ({ line, n })), [{ label: "Line", key: "line" }, { label: "Policies", key: "n" }])}
+      <h3>Operations feed</h3>${table(feed.slice(0, 15), [{ label: "When", render: (n) => esc(n.created_at.slice(0, 16).replace("T", " ")) }, { label: "", render: (n) => n.kind === "alert" ? chip("alert") : "" }, { label: "Subject", key: "subject" }, { label: "Detail", key: "body" }])}`;
+  },
+
+  async claims(v, focus) {
+    const status = v.dataset.claimStatus || "";
+    const claims = await api(`claims/claims${status ? `?status=${status}` : ""}`);
+    v.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Claims queue</h2>
+      <select id="cs" style="width:auto">${["", "submitted", "under_review", "approved", "rejected", "paid"].map((s) => `<option value="${s}" ${s === status ? "selected" : ""}>${s || "all statuses"}</option>`).join("")}</select></div>
+      ${table(claims, [
+        { label: "Claim", render: (c) => `<a href="#" data-claim="${c.id}">${esc(c.claim_number)}</a>` }, { label: "Customer", key: "customer_id" }, { label: "Type", key: "claim_type" },
+        { label: "Claimed", render: (c) => money(c.amount_claimed) }, { label: "Fraud", render: (c) => `<span class="chip ${c.fraud_score >= 0.5 ? "bad" : c.fraud_score >= 0.3 ? "warn" : "ok"}">${c.fraud_score}</span>` },
+        { label: "Status", render: (c) => chip(c.status) }, { label: "Filed", render: (c) => esc(c.created_at.slice(0, 10)) }])}
+      <div id="detail"></div>`;
+    v.querySelector("#cs").onchange = (e) => { v.dataset.claimStatus = e.target.value; views.claims(v); };
+    v.onclick = (e) => { const a = e.target.closest("[data-claim]"); if (a) { e.preventDefault(); claimDetail(v, a.dataset.claim); } };
+    if (focus) claimDetail(v, focus);
+  },
+
+  async customers(v) {
+    const rows = await api("customer/customers");
+    v.innerHTML = `<h2>Customers</h2>${table(rows, [
+      { label: "#", key: "id" }, { label: "Name", key: "full_name" }, { label: "Email", key: "email" }, { label: "Segment", key: "segment" },
+      { label: "KYC", render: (c) => chip(c.kyc_status) }, { label: "Since", render: (c) => esc(c.created_at.slice(0, 10)) },
+      { label: "Update KYC", render: (c) => `<select data-kyc="${c.id}" style="width:auto">${["pending", "verified", "rejected"].map((s) => `<option ${s === c.kyc_status ? "selected" : ""}>${s}</option>`).join("")}</select>` }])}`;
+    v.onchange = async (e) => {
+      const s = e.target.closest("[data-kyc]"); if (!s) return;
+      await api(`customer/customers/${s.dataset.kyc}/kyc`, { method: "PATCH", body: { kyc_status: s.value } }); toast("KYC updated"); views.customers(v);
+    };
+  },
+
+  async policies(v) {
+    const rows = await api("policy/policies");
+    v.innerHTML = `<h2>All policies</h2>${table(rows, [
+      { label: "Policy", key: "policy_number" }, { label: "Customer", key: "customer_id" }, { label: "Product", key: "product_name" },
+      { label: "Cover", render: (p) => money(p.coverage_amount) }, { label: "Premium", render: (p) => money(p.annual_premium) },
+      { label: "Period", render: (p) => `${esc(p.start_date)} → ${esc(p.end_date)}` }, { label: "Status", render: (p) => chip(p.status) }, { label: "Cancel reason", key: "cancel_reason" }])}`;
+  },
+
+  async products(v) {
+    const rows = await api("policy/products?include_inactive=true");
+    v.innerHTML = `<h2>Product catalog</h2>${table(rows, [
+      { label: "Code", key: "code" }, { label: "Name", key: "name" }, { label: "Line", key: "line" },
+      { label: "Base premium", render: (p) => `<input data-base="${p.code}" type="number" value="${p.base_premium}" style="width:110px">` },
+      { label: "Coverage options", render: (p) => esc(p.coverage_options.map(money).join(", ")) },
+      { label: "Status", render: (p) => `<button class="${p.active ? "secondary" : ""}" data-toggle="${p.code}" data-active="${p.active}">${p.active ? "On sale — retire" : "Retired — relaunch"}</button>` }])}
+      <h3>Launch a product</h3>
+      <form class="inline" id="np">
+        <div><label>Code</label><input name="code" placeholder="PET-CARE" required pattern="[A-Z0-9-]{3,20}"></div>
+        <div><label>Name</label><input name="name" required></div>
+        <div><label>Line (rating engine)</label><select name="line">${["auto", "home", "health", "life", "travel"].map((l) => `<option>${l}</option>`).join("")}</select></div>
+        <div><label>Base premium</label><input name="base_premium" type="number" required></div>
+        <div><label>Coverage options (comma)</label><input name="coverage_options" placeholder="10000,20000" required></div>
+        <div><label>Deductibles (comma)</label><input name="deductible_options" placeholder="0,250" required></div>
+        <div><label>Required factors (comma)</label><input name="required_factors" placeholder="age,smoker"></div>
+        <div style="grid-column:1/-1"><label>Description</label><input name="description" required></div>
+        <div><button>Create product</button></div></form>`;
+    v.onchange = async (e) => {
+      const i = e.target.closest("[data-base]"); if (!i) return;
+      await api(`policy/products/${i.dataset.base}`, { method: "PATCH", body: { base_premium: Number(i.value) } }); toast("Base premium updated");
+    };
+    v.onclick = async (e) => {
+      const b = e.target.closest("[data-toggle]"); if (!b) return;
+      await api(`policy/products/${b.dataset.toggle}`, { method: "PATCH", body: { active: b.dataset.active !== "true" } }); views.products(v);
+    };
+    v.querySelector("#np").onsubmit = async (e) => {
+      e.preventDefault(); const d = formData(e.target); const nums = (s) => s.split(",").map((x) => Number(x.trim())).filter((x) => !isNaN(x));
+      await api("policy/products", { method: "POST", body: { ...d, base_premium: Number(d.base_premium), coverage_options: nums(d.coverage_options),
+        deductible_options: nums(d.deductible_options), required_factors: d.required_factors ? d.required_factors.split(",").map((s) => s.trim()) : [] } });
+      toast("Product created"); views.products(v);
+    };
+  },
+
+  async billing(v) {
+    const [stats, invs, payouts] = await Promise.all([api("billing/stats"), api("billing/invoices"), api("billing/payouts")]);
+    v.innerHTML = `<h2>Billing</h2><div class="grid">${stat("Collected", money(stats.premium_collected))}${stat("Outstanding", money(stats.outstanding))}${stat("Overdue invoices", stats.overdue_invoices)}${stat("Payouts", money(stats.payouts_total))}</div>
+      <h3>Invoices</h3>${table(invs, [{ label: "Invoice", key: "invoice_number" }, { label: "Customer", key: "customer_id" }, { label: "Policy", key: "policy_number" }, { label: "Amount", render: (i) => money(i.amount) }, { label: "Due", key: "due_date" }, { label: "Status", render: (i) => chip(i.status) }])}
+      <h3>Payouts</h3>${table(payouts, [{ label: "Claim", key: "claim_number" }, { label: "Customer", key: "customer_id" }, { label: "Amount", render: (p) => money(p.amount) }, { label: "Issued", render: (p) => esc(p.created_at.slice(0, 10)) }])}`;
+  },
+
+  async aiops(v) {
+    const [cfg, m, traces, runs, scen] = await Promise.all([api("assistant/config"), api("assistant/metrics"), api("assistant/traces"), api("assistant/evals/runs"), api("assistant/evals/scenarios")]);
+    const last = runs[0];
+    v.innerHTML = `<h2>AI operations: harness & context</h2>
+      <div class="grid">${stat("Model", cfg.model)}${stat("Turns", m.turns || 0)}${stat("Avg latency ms", Math.round(m.avg_latency_ms || 0))}${stat("Input tokens", m.input_tokens || 0)}
+      ${stat("Cache-read tokens", m.cache_read_tokens || 0)}${stat("Pending approvals", m.pending_actions)}${stat("Last eval", last ? `${last.passed}/${last.total}` : "—")}</div>
+      <h3>Guardrail & harness flags</h3>${table(Object.entries(m.flags).map(([flag, n]) => ({ flag, n })), [{ label: "Flag", key: "flag" }, { label: "Count", key: "n" }])}
+      <h3>Harness limits</h3><pre>${esc(JSON.stringify(cfg.limits, null, 2))}</pre>
+      <h3>Eval suite (${scen.length} scenarios)</h3>
+      <div class="row"><button id="run-evals">Run evals (offline)</button>${cfg.provider !== "local" ? `<button class="secondary" id="run-evals-live" ${cfg.credentials_configured ? "" : "disabled title='No API key configured'"}>Run behavior evals on ${esc(cfg.model)}</button>` : ""}</div>
+      <div id="eval-out">${last ? evalTable(last) : ""}</div>
+      <h3>Recent traces</h3>${table(traces, [
+        { label: "Trace", render: (t) => `<a href="#" data-trace="${t.id}">${esc(t.id)}</a>` }, { label: "Role", key: "role" }, { label: "Status", render: (t) => chip(t.status) },
+        { label: "Message", render: (t) => esc(t.user_message.slice(0, 70)) }, { label: "Steps", key: "steps" }, { label: "Tools", key: "tool_calls" },
+        { label: "Tokens in/out", render: (t) => `${t.input_tokens}/${t.output_tokens}` }, { label: "ms", key: "latency_ms" }, { label: "Flags", render: (t) => t.flags.map(chip).join(" ") }])}
+      <div id="trace"></div>`;
+    const run = async (model, btn) => { btn.disabled = true; try { const r = await api("assistant/evals/run", { method: "POST", body: { model, kind: model === "local" ? null : "behavior" } }); v.querySelector("#eval-out").innerHTML = evalTable(r); toast(`Evals: ${r.passed}/${r.total} passed`); } finally { btn.disabled = false; } };
+    v.querySelector("#run-evals").onclick = (e) => run("local", e.target);
+    const live = v.querySelector("#run-evals-live");
+    if (live) live.onclick = (e) => run(cfg.provider, e.target);
+    v.onclick = async (e) => {
+      const a = e.target.closest("[data-trace]"); if (!a) return; e.preventDefault();
+      const t = await api(`assistant/traces/${a.dataset.trace}`);
+      v.querySelector("#trace").innerHTML = `<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Trace ${esc(t.id)}</h3>
+        <p><b>User:</b> ${esc(t.user_message)}</p><p><b>Reply:</b> ${esc(t.final_reply)}</p>
+        <h3>Context manifest (what the model saw)</h3>${table(t.context_manifest.sections || [], [{ label: "Section", key: "section" }, { label: "Status", render: (s) => chip(s.status) }, { label: "Est. tokens", key: "tokens" }, { label: "Priority", key: "priority" }])}
+        <p class="small muted">Knowledge: ${esc((t.context_manifest.knowledge_sources || []).join(", ") || "none")}</p>
+        <h3>Events</h3>${table(t.events, [{ label: "t (ms)", key: "t_ms" }, { label: "Event", key: "kind" }, { label: "Detail", render: (e) => `<pre>${esc(JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => !["t_ms", "kind"].includes(k))), null, 1))}</pre>` }])}</div>`;
+      v.querySelector("#trace").scrollIntoView({ behavior: "smooth" });
+    };
+  },
+
+  async knowledge(v) {
+    const [st, docs] = await Promise.all([api("knowledge/stats"), api("knowledge/documents").catch(() => [])]);
+    v.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Knowledge base (RAG)</h2><div class="row">${st.blob_store ? `<button class="secondary" id="ksync">Sync from storage</button>` : ""}<button class="secondary" id="reindex">Rebuild index</button></div></div>
+      <div class="grid">${stat("Index status", st.status)}${stat("Documents", st.documents)}${stat("Chunks", st.chunks)}${stat("Vectors", st.vectors ?? "—")}
+      ${stat("Search mode", st.default_mode)}${stat("Dimensions", st.dimensions ?? "—")}</div>
+      <p class="small muted">Embeddings: ${esc(st.embedder || "loading…")} · Vector store: ${esc(st.vector_store)} · Document storage: ${esc(st.blob_store || "none")} · Last indexed: ${esc((st.last_indexed || "").replace("T", " ").slice(0, 19))}${st.error ? ` · <b>Error:</b> ${esc(st.error)}` : ""}</p>
+      <h3>Try a search</h3>
+      <form class="inline" id="ks">
+        <div style="grid-column:span 2"><label for="kq">Question</label><input id="kq" name="query" placeholder="My basement flooded after heavy rain. Am I covered?" required></div>
+        <div><label for="kmode">Mode</label><select id="kmode" name="mode"><option value="">default (${esc(st.default_mode)})</option><option>vector</option><option>hybrid</option><option>keyword</option></select></div>
+        <div><button>Search as staff</button></div></form>
+      <div id="kres"></div>
+      <h3>Documents</h3>${table(docs, [{ label: "Collection", key: "collection" }, { label: "Document", key: "doc_id" }, { label: "Title", key: "title" },
+        { label: "Audience", render: (d) => chip(d.audience === "admin" ? "staff only" : "everyone") }, { label: "Chunks", key: "chunks" }, { label: "Source", key: "source" },
+        { label: "", render: (d) => d.source !== "corpus" ? `<button class="danger" data-del="${esc(d.collection)}/${esc(d.doc_id)}">Delete</button>` : "" }])}
+      <h3>Add or replace a document</h3>
+      <form class="inline" id="kd">
+        <div><label for="kcol">Collection</label><select id="kcol" name="collection"><option value="policy_wordings">policy_wordings</option><option value="help_articles">help_articles</option><option value="guidelines">guidelines (staff only)</option></select></div>
+        <div><label for="kid">Document id</label><input id="kid" name="doc_id" placeholder="PET-CARE" required pattern="[A-Za-z0-9_.\-]{2,80}"></div>
+        <div style="grid-column:span 2"><label for="ktitle">Title</label><input id="ktitle" name="title" required></div>
+        <div style="grid-column:1/-1"><label for="ktext">Markdown text (## and ### headings become citable sections)</label><textarea id="ktext" name="text" rows="6" required minlength="10"></textarea></div>
+        <div><button>Index document</button></div></form>`;
+    v.querySelector("#ks").onsubmit = async (e) => {
+      e.preventDefault(); const d = formData(e.target);
+      const r = await api("knowledge/search", { method: "POST", body: { query: d.query, k: 5, ...(d.mode ? { mode: d.mode } : {}) } });
+      v.querySelector("#kres").innerHTML = `<p class="small muted">Mode: ${esc(r.mode)}</p>` + table(r.results, [
+        { label: "#", render: (h) => String(r.results.indexOf(h) + 1) }, { label: "Source", render: (h) => `<b>${esc(h.ref)}</b>` },
+        { label: "Text", render: (h) => esc(h.text.slice(0, 220)) + (h.text.length > 220 ? "…" : "") },
+        { label: "Vector rank", render: (h) => esc(h.vector_rank ?? "—") }, { label: "Keyword rank", render: (h) => esc(h.keyword_rank ?? "—") }]);
+    };
+    v.querySelector("#kd").onsubmit = async (e) => {
+      e.preventDefault(); const r = await api("knowledge/documents", { method: "POST", body: formData(e.target) });
+      toast(`Indexed ${r.doc_id}: ${r.chunks} chunk(s), visible to ${r.audience === "admin" ? "staff only" : "everyone"}`); views.knowledge(v);
+    };
+    const ks = v.querySelector("#ksync");
+    if (ks) ks.onclick = async () => {
+      ks.disabled = true;
+      try { const r = await api("knowledge/sync", { method: "POST" }); toast(`Synced: ${r.added} added, ${r.updated} updated, ${r.removed} removed${r.skipped.length ? `, ${r.skipped.length} ignored` : ""}`); views.knowledge(v); }
+      finally { ks.disabled = false; }
+    };
+    v.querySelector("#reindex").onclick = async () => { await api("knowledge/reindex", { method: "POST" }); toast("Rebuilding index…"); setTimeout(() => views.knowledge(v), 1500); };
+    v.onclick = async (e) => {
+      const b = e.target.closest("[data-del]"); if (!b) return;
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Click again to delete"; return; }
+      await api(`knowledge/documents/${b.dataset.del}`, { method: "DELETE" }); toast("Document removed"); views.knowledge(v);
+    };
+  },
+
+  assistant: (v) => renderChat(v, {
+    assistantName: "Atlas", placeholder: "Ask about claims, customers, the portfolio…",
+    suggestions: ["Give me a portfolio overview", "Show high-risk claims", "Assess the risk on claim 1", "What are adjuster authority limits?"],
+  }),
+
+  async users(v) {
+    const users = await api("auth/users");
+    v.innerHTML = `<h2>Users</h2>${table(users, [{ label: "#", key: "id" }, { label: "Name", key: "full_name" }, { label: "Email", key: "email" }, { label: "Role", render: (u) => chip(u.role) },
+      { label: "Customer #", key: "customer_id" }, { label: "Last login", render: (u) => esc((u.last_login_at || "").slice(0, 16).replace("T", " ")) },
+      { label: "Active", render: (u) => `<button class="secondary" data-user="${u.id}" data-active="${u.active}">${u.active ? "Deactivate" : "Activate"}</button>` }])}
+      <h3>Add a staff member</h3>
+      <form class="inline" id="na"><div><label>Full name</label><input name="full_name" required></div><div><label>Email</label><input name="email" type="email" required></div>
+      <div><label>Temporary password</label><input name="password" type="password" minlength="8" required></div><div><button>Create admin</button></div></form>`;
+    v.onclick = async (e) => {
+      const b = e.target.closest("[data-user]"); if (!b) return;
+      await api(`auth/users/${b.dataset.user}/active?active=${b.dataset.active !== "1"}`, { method: "POST" }); views.users(v);
+    };
+    v.querySelector("#na").onsubmit = async (e) => { e.preventDefault(); await api("auth/users/admins", { method: "POST", body: formData(e.target) }); toast("Staff member added"); views.users(v); };
+  },
+};
+
+function evalTable(run) {
+  return `<p class="small muted">Run ${esc(run.id)} · model ${esc(run.model)} · ${run.passed}/${run.total} passed</p>` + table(run.results, [
+    { label: "Scenario", key: "id" }, { label: "Kind", key: "kind" }, { label: "Result", render: (r) => chip(r.passed ? "ok" : "failed") },
+    { label: "Failures", render: (r) => esc((r.failures || []).join("; ")) }]);
+}
+
+setupShell({ role: "admin", tabs: TABS, render: (id, v) => { v.onclick = null; v.onchange = null; return views[id](v); } });
+</script>
+</body>
+</html>
