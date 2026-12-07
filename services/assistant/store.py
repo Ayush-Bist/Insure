@@ -1,5 +1,5 @@
 """Persistence for the assistant: sessions, conversation turns, pending (human-approval)
-actions, harness traces, and eval runs."""
+actions, harness traces, AI claim assessments, and eval runs."""
 from __future__ import annotations
 
 from common.db import Database
@@ -55,6 +55,38 @@ CREATE TABLE IF NOT EXISTS traces (
     context_manifest TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS claim_assessments (
+    id TEXT PRIMARY KEY,
+    claim_id INTEGER NOT NULL,
+    claim_number TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    model TEXT NOT NULL,
+    recommendation TEXT NOT NULL CHECK (recommendation IN ('approve','reject','refer')),
+    confidence REAL NOT NULL,
+    result TEXT NOT NULL,
+    checks TEXT NOT NULL,
+    flags TEXT NOT NULL,
+    usage TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claim_assessments_claim ON claim_assessments(claim_id, created_at);
+CREATE TABLE IF NOT EXISTS kyc_assessments (
+    id TEXT PRIMARY KEY,
+    customer_id INTEGER NOT NULL,
+    requested_by TEXT NOT NULL,
+    model TEXT NOT NULL,
+    recommendation TEXT NOT NULL CHECK (recommendation IN ('verify','reject','need_more_info')),
+    confidence REAL NOT NULL,
+    result TEXT NOT NULL,
+    checks TEXT NOT NULL,
+    flags TEXT NOT NULL,
+    usage TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kyc_assessments_customer ON kyc_assessments(customer_id, created_at);
 CREATE TABLE IF NOT EXISTS eval_runs (
     id TEXT PRIMARY KEY,
     model TEXT NOT NULL,

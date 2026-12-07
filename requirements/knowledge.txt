@@ -1,0 +1,6 @@
+# Knowledge service: vector store, local embeddings, Azure Blob Storage, Azure OpenAI embeddings.
+-r base.txt
+qdrant-client>=1.12
+fastembed>=0.5
+azure-storage-blob>=12.19
+openai>=1.40

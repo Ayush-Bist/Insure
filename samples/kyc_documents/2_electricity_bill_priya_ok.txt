@@ -1,0 +1,5 @@
+BESCOM - Electricity bill
+Consumer: Priya Sharma
+Supply address: 14 Lake View Road, Indiranagar, Bengaluru 560038
+Bill date: 20/11/2026   Due date: 05/12/2026
+Amount payable: 1,846.00

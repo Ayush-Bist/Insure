@@ -7,13 +7,15 @@ InsureCo: an insurance platform made of 9 FastAPI microservices, with a client r
 ```powershell
 pip install -r requirements.txt
 python run_local.py --seed                          # start all 8 services + demo data (Ctrl+C stops)
-python -m pytest tests -q                           # 51 tests; the e2e ones need the app running
+python -m pytest tests -q                           # 108 tests; the e2e ones need the app running
 python -m services.knowledge.evals                  # retrieval quality (hit@1/hit@5/MRR per search mode)
 python -m pytest tests/test_harness.py -q           # offline only (evals, context, guardrails, pricing)
 python -m services.assistant.harness.evals          # eval suite, offline (local model)
 python -m services.assistant.harness.evals --model groq   # behavior evals live on Groq
 python scripts/seed_demo.py                         # demo data into an already running stack
-docker compose up --build                           # same stack in containers (gateway on :8000)
+docker compose up -d --build                        # same stack in containers (gateway on :8000)
+.\scripts\docker_images.ps1 -User <hub-user> [-Push]  # build one image per service, push to Docker Hub
+.\scripts\docker_run.ps1 -User <hub-user> [-Stop]     # run the images with plain docker run
 ```
 
 - Web UI: http://127.0.0.1:8000. Each service's Swagger UI: `http://127.0.0.1:<port>/docs`.
@@ -27,15 +29,15 @@ docker compose up --build                           # same stack in containers (
 |---|---|---|
 | gateway | 8000 | `/api/{service}/*` reverse proxy, per-IP rate limits, `/api/health`, static UI (`services/gateway/static`) |
 | auth | 8001 | users (client/admin), PBKDF2 passwords, JWT issuing |
-| customer | 8002 | customer profiles, KYC status |
+| customer | 8002 | customer profiles, KYC documents (upload, staff review) and KYC status, access log |
 | policy | 8003 | products, rating engine (`pricing.py`), quotes, policies |
-| claims | 8004 | claims, rule-based fraud score, review/decision workflow, audit events |
+| claims | 8004 | claims, supporting documents (text extracted from PDFs), rule-based fraud score, review/decision workflow, audit events, access log |
 | billing | 8005 | invoices, simulated payments, payouts |
 | notification | 8006 | customer inbox + staff ops feed |
-| assistant | 8007 | AI copilot (Ava for clients, Atlas for staff), traces, evals |
+| assistant | 8007 | AI copilot (Ava for clients, Atlas for staff), AI claim assessment, AI KYC check, traces, evals |
 | knowledge | 8008 | RAG: chunked policy wordings, help articles, staff guidelines; vector search (Qdrant + local embeddings) |
 
-- `common/` is shared by every service: `config.py` (ports, URLs, loads `.env`), `security.py` (JWT, roles, FastAPI deps), `db.py` (SQLite helper), `http.py` (service-to-service calls, `notify()`), `app_factory.py` (health, request ids, logging).
+- `common/` is shared by every service: `config.py` (ports, URLs, loads `.env`), `security.py` (JWT, roles, FastAPI deps), `db.py` (SQLite helper), `http.py` (service-to-service calls, `notify()`), `app_factory.py` (health, request ids, logging), `access.py` (client field projection, access log), `documents.py` (upload text extraction), `prompt_guard.py` (prompt-injection scorer).
 - **Database per service**: each service writes only `data/<service>.db`. Never read another service's tables; call its API and store ids.
 - Cross-service writes are small sagas over HTTP: register → create customer (deleted on failure); bind quote → invoice → notifications; approve claim → payout (unique per claim). Notifications are best-effort and never fail the caller.
 
@@ -45,7 +47,9 @@ docker compose up --build                           # same stack in containers (
 - **Every service enforces authorization itself.** Use the `require_*` dependencies, and `ensure_owner_or_staff()` for customer-owned records. Clients get **404** (not 403) for other customers' records.
 - Endpoints that create records for other services (`POST /customers`, `/invoices`, `/payouts`, `/notifications`) are `require_service` only.
 - When acting for a user, forward the user's token (`call(..., token=p.token)`) so the downstream service applies that user's permissions.
-- Clients must never see `fraud_score`, `fraud_signals` or `assigned_to` (`_client_view` in claims).
+- Fields clients never receive are listed once in `HIDDEN_FROM_CLIENTS` (`common/access.py`) and applied with `project()`; add new internal fields there. Clients must never see `fraud_score`, `fraud_signals`, `assigned_to`, customer `segment`/`notes`, or `injection_risk`.
+- Staff reads of customer-owned records call `record_access()` (customer and claims services). `x-caller` labels internal calls in that log; the gateway strips it from outside requests, so it is a label, not a permission.
+- KYC: `verified` is refused unless an identity document and an address proof are accepted (`kyc_summary()` in the customer service). Keep that rule in the service, not only in the UI.
 
 ## AI assistant (`services/assistant/`)
 
@@ -63,10 +67,11 @@ docker compose up --build                           # same stack in containers (
   - Degraded mode: switches to the local model when the API is down (not on 400/401/403/404).
   - Unbacked-action check: a reply that claims "I've queued…" without a tool call gets one nudge. If the model still claims it, the reply is replaced.
 - `tools.py`: registry. A tool = pydantic args model (`extra="forbid"`) + roles + handler. **Any tool that changes data must be `mutating=True`.** The harness then queues a pending action that only the human can approve (`resolve_action`), and never runs it directly.
-- `guardrails.py`:
-  - input: PII redaction (Luhn-checked cards, national ids, tokens), injection flags, delimiter-tag stripping
-  - tool output: wrapped in `<tool_output>` and truncated
-  - output: look-alike character normalisation, and blocking internal fraud data for clients
+- `guardrails.py` (scorer in `common/prompt_guard.py`):
+  - prompt validation: Unicode clean-up, PII redaction (Luhn-checked cards, national ids, tokens), injection score (look-alikes, leetspeak, spaced letters, base64, a few languages), delimiter-tag stripping. Score ≥ `BLOCK_AT` (0.8): the turn is blocked without a model call; ≥ `FLAG_AT` (0.4): flagged + system notice
+  - untrusted data: tool output wrapped in `<tool_output>`, truncated, and marked when it reads like instructions; knowledge chunks that score are quarantined (`retrieval.py`)
+  - record access: `filter_records()` drops other customers' records and internal fields from client tool results and the user-state snapshot; `loop.py` refuses client tool calls whose `policy_id`/`quote_id`/`invoice_id`/`claim_id` is not the user's (`_OWNED_ARGS`)
+  - response validation: `response_issues()` gets one revision round (invented record numbers, promises to customers, system-prompt copies); `check_output()` then repairs what is left (look-alikes, PII, internal data for clients, unverified references and e-mails, promise sentences). Evidence = everything the model was given this turn except the model's own text and `<harness_check>` messages
 - `model.py`: adapters that all return `anthropic.types.beta.BetaMessage`.
   - `AnthropicModel` (Claude)
   - `OpenAICompatibleModel` (Groq, default `openai/gpt-oss-120b`, and Azure OpenAI; translates messages, tools and stop reasons; retries Groq `tool_use_failed`)
@@ -76,6 +81,17 @@ docker compose up --build                           # same stack in containers (
 - `evals.py` + `scenarios/*.json`: `harness` scenarios use `ScriptedModel` (deterministic); `behavior` scenarios use the configured model. All run on `FixtureBackend` (`fixtures.py`), with no services needed.
 
 **When you change the harness or context, add or adjust a scenario in `scenarios/core.json`** and run the eval suite. Harness behaviour should be proven with a scripted scenario, not only with a live model.
+
+**AI KYC check, `kyc_check.py`** (`POST /customers/{id}/kyc/assess`, admin only): verify / reject / need_more_info from the customer's KYC documents.
+- Advisory only; staff accept or reject documents and set the status in the customer service. Never add a path where the AI changes a KYC status.
+- `document_checks()` (name, date of birth, expiry, address recency and match, instructions in the text) and `requirement_checks()` are computed in code; `enforce()` turns verify into need_more_info when any check fails. Document numbers are masked (`mask_document_numbers`) before the prompt.
+- Reuses `ask_structured()` from `adjudication.py`. Offline tests in `tests/test_kyc.py`.
+
+**AI claim assessment, `adjudication.py`** (`POST /claims/{id}/assess`, admin only): recommends approve / reject / refer from five areas (personal info, policy, medical documents, claims history, accident reports).
+- Advisory only; the adjuster decides in the claims service. Never add a path where the AI records a decision or payout.
+- `rule_checks()` are facts computed in code; `enforce()` turns an approve into refer when any check fails. Keep new hard rules there, not only in the prompt. A document or claim description that scores as an injection fails a check.
+- Claim documents are untrusted input: keep the tag stripping and PII redaction in `_doc_block()`.
+- Offline tests in `tests/test_adjudication.py` (ScriptedModel + FixtureBackend). Change them with the code.
 
 ## Knowledge service (`services/knowledge/`)
 
@@ -99,12 +115,13 @@ docker compose up --build                           # same stack in containers (
   - A selected provider with missing settings logs an error and falls back to the offline model.
 - `ASSISTANT_EFFORT`: `low` | `medium` | `high`.
 - Azure settings are read by `common/azure.py` (shared by assistant and knowledge). Knowledge: `EMBEDDING_PROVIDER=azure_openai` + `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`; `BLOB_STORE=azure` + `AZURE_STORAGE_CONNECTION_STRING`. Azure adapters are tested offline in `tests/test_azure.py` (mock HTTP transport, fake container).
-- `.env` is loaded by `common/config.py` (does not override real env vars; empty values ignored), by `run_local.py`, and by Docker Compose.
+- `.env` is loaded by `common/config.py` (does not override real env vars; empty values ignored), by `run_local.py`, and by Docker Compose (for `${...}` values only: never `env_file`, so each container gets only the keys listed for it). `.dockerignore` keeps `.env` out of every image.
 - **Never commit `.env` or print API keys.**
 
 ## Conventions
 
-- New service: `services/<name>/main.py` using `create_app()` from `common.app_factory`, its own `Database(...)` schema, a port in `common/config.py` `SERVICE_PORTS`, `ROUTABLE` in the gateway, `ORDER` in `run_local.py`, and an entry in `docker-compose.yml`.
+- New service: `services/<name>/main.py` using `create_app()` from `common.app_factory`, its own `Database(...)` schema, a port in `common/config.py` `SERVICE_PORTS`, `ROUTABLE` in the gateway, `ORDER` in `run_local.py`, a `services/<name>/Dockerfile` (copy one and change name/port/requirements), an entry in `docker-compose.yml` with its own volume, and the name in `scripts/docker_images.ps1` and `scripts/docker_run.ps1`.
+- Dependencies: `requirements/base.txt` for every image; `assistant.txt` and `knowledge.txt` add the heavy packages for those two. `requirements.txt` (local dev) includes them all.
 - Validate request bodies with pydantic models; raise `HTTPException` with a clear message.
 - Money is a plain number with two decimals; no currency is stored.
 - UI pages are vanilla JS in `services/gateway/static/` and call the API only through `api()` in `common.js`.
@@ -117,5 +134,4 @@ docker compose up --build                           # same stack in containers (
 - HS256 with a shared secret.
 - In-memory rate limits.
 - Simulated payments.
-- The Docker image build has not been verified yet.
 - Knowledge indexing events from other services (product changes, claims) and phases 2–3 of the RAG design (similar claims, document evidence) are not built yet.

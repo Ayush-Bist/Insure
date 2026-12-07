@@ -1,9 +1,15 @@
-x-service: &service
-  build: .
+# InsureCo: the whole application in containers, one image per microservice.
+#
+#   docker compose build          build all 9 images (each from services/<name>/Dockerfile)
+#   docker compose push           push them to Docker Hub as $DOCKERHUB_USER/insureco-<name>:$IMAGE_TAG
+#   docker compose up -d          start everything; open http://127.0.0.1:8000
+#   docker compose pull && docker compose up -d     run on another machine from Docker Hub only
+#
+# Settings come from .env next to this file (DOCKERHUB_USER, IMAGE_TAG, API keys...). .env is
+# never copied into an image; API keys are passed only to the two services that use them.
+
+x-common: &common
   restart: unless-stopped
-  env_file:
-    - path: .env
-      required: false
   environment: &env
     JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-in-production-0123456789}
     AUTH_URL: http://auth:8001
@@ -14,59 +20,63 @@ x-service: &service
     NOTIFICATION_URL: http://notification:8006
     ASSISTANT_URL: http://assistant:8007
     KNOWLEDGE_URL: http://knowledge:8008
-  volumes:
-    - insureco-data:/data
-  healthcheck:
-    test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/health')"]
-    interval: 10s
-    timeout: 3s
-    retries: 5
+
+x-healthy: &healthy
+  condition: service_healthy
 
 services:
-  gateway:
-    <<: *service
-    build: { context: ., args: { SERVICE: gateway } }
-    environment: { <<: *env, SERVICE: gateway, PORT: "8000" }
-    ports: ["8000:8000"]
-    depends_on: [auth, customer, policy, claims, billing, notification, knowledge, assistant]
-
-  auth:
-    <<: *service
-    build: { context: ., args: { SERVICE: auth } }
-    environment: { <<: *env, SERVICE: auth, PORT: "8001", ADMIN_EMAIL: "${ADMIN_EMAIL:-admin@insure.local}", ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin12345}" }
+  notification:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-notification:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/notification/Dockerfile }
+    volumes: [notification-data:/data]
 
   customer:
-    <<: *service
-    build: { context: ., args: { SERVICE: customer } }
-    environment: { <<: *env, SERVICE: customer, PORT: "8002" }
-
-  policy:
-    <<: *service
-    build: { context: ., args: { SERVICE: policy } }
-    environment: { <<: *env, SERVICE: policy, PORT: "8003" }
-
-  claims:
-    <<: *service
-    build: { context: ., args: { SERVICE: claims } }
-    environment: { <<: *env, SERVICE: claims, PORT: "8004" }
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-customer:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/customer/Dockerfile }
+    volumes: [customer-data:/data]
+    depends_on: { notification: *healthy }
 
   billing:
-    <<: *service
-    build: { context: ., args: { SERVICE: billing } }
-    environment: { <<: *env, SERVICE: billing, PORT: "8005" }
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-billing:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/billing/Dockerfile }
+    volumes: [billing-data:/data]
+    depends_on: { notification: *healthy }
 
-  notification:
-    <<: *service
-    build: { context: ., args: { SERVICE: notification } }
-    environment: { <<: *env, SERVICE: notification, PORT: "8006" }
+  policy:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-policy:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/policy/Dockerfile }
+    volumes: [policy-data:/data]
+    depends_on: { billing: *healthy, notification: *healthy }
 
-  knowledge:
-    <<: *service
-    build: { context: ., args: { SERVICE: knowledge } }
+  claims:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-claims:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/claims/Dockerfile }
+    volumes: [claims-data:/data]
+    depends_on: { policy: *healthy, billing: *healthy, notification: *healthy }
+
+  auth:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-auth:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/auth/Dockerfile }
+    volumes: [auth-data:/data]
     environment:
       <<: *env
-      SERVICE: knowledge
-      PORT: "8008"
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@insure.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+    depends_on: { customer: *healthy }
+
+  knowledge:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-knowledge:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/knowledge/Dockerfile }
+    volumes: [knowledge-data:/data]       # also keeps the downloaded embedding model
+    environment:
+      <<: *env
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       VECTOR_STORE: ${VECTOR_STORE:-qdrant}
@@ -82,12 +92,12 @@ services:
       AZURE_OPENAI_EMBEDDING_DIMENSIONS: ${AZURE_OPENAI_EMBEDDING_DIMENSIONS:-}
 
   assistant:
-    <<: *service
-    build: { context: ., args: { SERVICE: assistant } }
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-assistant:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/assistant/Dockerfile }
+    volumes: [assistant-data:/data]
     environment:
       <<: *env
-      SERVICE: assistant
-      PORT: "8007"
       ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-auto}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
@@ -99,6 +109,24 @@ services:
       AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-2024-10-21}
       AZURE_OPENAI_CHAT_DEPLOYMENT: ${AZURE_OPENAI_CHAT_DEPLOYMENT:-}
       AZURE_OPENAI_REASONING: ${AZURE_OPENAI_REASONING:-false}
+      HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-30}
+    depends_on: { customer: *healthy, policy: *healthy, claims: *healthy, billing: *healthy, knowledge: *healthy }
+
+  gateway:
+    <<: *common
+    image: ${DOCKERHUB_USER:-insureco}/insureco-gateway:${IMAGE_TAG:-1.0}
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    ports: ["${GATEWAY_PORT:-8000}:8000"]   # the only port published on the host
+    volumes: [gateway-data:/data]
+    depends_on: { auth: *healthy, assistant: *healthy, knowledge: *healthy, claims: *healthy }
 
 volumes:
-  insureco-data:
+  notification-data:
+  customer-data:
+  billing-data:
+  policy-data:
+  claims-data:
+  auth-data:
+  knowledge-data:
+  assistant-data:
+  gateway-data:

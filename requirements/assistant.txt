@@ -1,0 +1,4 @@
+# Assistant service: model providers (Claude, Groq / Azure OpenAI via the OpenAI SDK).
+-r base.txt
+anthropic>=2.15
+openai>=1.40

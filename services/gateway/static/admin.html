@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>InsureCo · Staff console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" />
 <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
-<header class="top"><span class="logo">InsureCo</span><span class="muted">Staff console</span><span class="who"></span></header>
+<header class="top"><span class="logo"><svg class="logo-mark" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 2 4 6v7.5C4 19.6 8.3 24.6 14 26c5.7-1.4 10-6.4 10-12.5V6L14 2Z"/><path class="tick" d="m9.5 14 3 3 6-6.5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>InsureCo</span><span class="muted">Staff console</span><span class="who"></span></header>
 <nav class="tabs"></nav>
 <main><section class="view" id="view"></section></main>
 <script src="/static/common.js"></script>
@@ -17,8 +18,130 @@ const TABS = [
   { id: "aiops", label: "AI ops (harness)" }, { id: "knowledge", label: "Knowledge (RAG)" }, { id: "assistant", label: "Ask Atlas (AI)" }, { id: "users", label: "Staff & users" },
 ];
 
+const AREA_LABELS = { personal_info: "1 · Customer personal information", policy: "2 · Policy details", medical: "3 · Medical documentation",
+  claims_history: "4 · Previous claims and history", accident_report: "5 · Accident reports" };
+const IMPACT = { supports: "ok", against: "bad", missing: "warn", neutral: "", pass: "ok", fail: "bad", warn: "warn", yes: "ok", no: "bad", unclear: "warn",
+  approve: "ok", reject: "bad", refer: "warn" };
+const tag = (s, label) => `<span class="chip ${IMPACT[s] || ""}">${esc(label || s)}</span>`;
+const DOC_LABELS = { medical_report: "Medical report", hospital_bill: "Hospital bill", accident_report: "Accident report",
+  police_report: "Police report", repair_estimate: "Repair estimate", other: "Other" };
+
+function renderAssessment(a, docs) {
+  const r = a.result, pct = Math.round(a.confidence * 100);
+  const docName = (id) => (docs.find((d) => d.id === id) || {}).filename || `document #${id}`;
+  return `<div class="ai-head">
+      <div><div class="ai-rec ${IMPACT[a.recommendation]}">AI recommends: ${esc(a.recommendation.toUpperCase())}</div>
+        <div class="small muted">${esc(a.id)} · ${esc(a.model)} · ${(a.latency_ms / 1000).toFixed(1)} s · ${esc(a.created_at.slice(0, 16).replace("T", " "))} · by ${esc(a.requested_by)}</div></div>
+      <div class="ai-conf"><div class="small muted">Confidence ${pct}%</div><div class="meter"><span style="width:${pct}%"></span></div>
+        ${r.recommended_amount != null ? `<div class="small">Suggested amount <b>${money(r.recommended_amount)}</b> (before deductible)</div>` : ""}</div>
+    </div>
+    <p>${esc(r.summary)}</p>
+    ${table(r.findings, [{ label: "Area", render: (f) => `<b>${esc(AREA_LABELS[f.area] || f.area)}</b>` }, { label: "Assessment", render: (f) => tag(f.assessment) }, { label: "Finding", key: "finding" }])}
+    ${r.document_analysis.length ? `<h4>Document analysis</h4>${table(r.document_analysis, [
+      { label: "Document", render: (d) => esc(docName(d.document_id)) }, { label: "Matches claim", render: (d) => tag(d.consistent_with_claim) },
+      { label: "Key facts", render: (d) => esc(d.key_facts.join("; ")) }, { label: "Red flags", render: (d) => d.red_flags.length ? `<span class="bad-text">${esc(d.red_flags.join("; "))}</span>` : "—" }])}` : ""}
+    <h4>Rule checks (computed from records, not by the AI)</h4>${table(a.checks, [{ label: "Area", render: (c) => esc(AREA_LABELS[c.area] || c.area) }, { label: "Check", key: "check" }, { label: "Result", render: (c) => tag(c.status) }, { label: "Detail", key: "detail" }])}
+    ${r.missing_information.length ? `<h4>Missing information</h4><ul>${r.missing_information.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}
+    ${r.citations.length ? `<p class="small"><b>Policy clauses cited:</b> ${r.citations.map(esc).join(" · ")}</p>` : ""}
+    ${a.flags.length ? `<p class="small"><b>Harness flags:</b> ${a.flags.map((f) => `<span class="chip">${esc(f)}</span>`).join(" ")}</p>` : ""}
+    <p class="small muted">Evidence read: ${a.evidence.documents.length} document(s), ${a.evidence.clauses.length} policy clause(s), ${a.evidence.previous_claims} previous claim(s).
+      Tokens: ${a.usage.input_tokens || 0} in / ${a.usage.output_tokens || 0} out.</p>`;
+}
+
+function riskTag(d) {
+  const labels = (d.injection_risk && d.injection_risk.labels) || [];
+  return labels.length ? ` <span class="chip bad" title="${esc(labels.join(", "))}">contains instructions to the reviewer/AI</span>` : "";
+}
+
+function renderKycCheck(a, docs) {
+  const r = a.result, pct = Math.round(a.confidence * 100);
+  const docName = (id) => (docs.find((d) => d.id === id) || {}).filename || `document #${id}`;
+  const rec = { verify: "ok", reject: "bad", need_more_info: "warn" }[a.recommendation] || "";
+  return `<div class="ai-head">
+      <div><div class="ai-rec ${rec}">AI suggests: ${esc(a.recommendation.replace(/_/g, " ").toUpperCase())}</div>
+        <div class="small muted">${esc(a.id)} · ${esc(a.model)} · ${(a.latency_ms / 1000).toFixed(1)} s · ${esc(a.created_at.slice(0, 16).replace("T", " "))} · by ${esc(a.requested_by)}</div></div>
+      <div class="ai-conf"><div class="small muted">Confidence ${pct}%</div><div class="meter"><span style="width:${pct}%"></span></div></div>
+    </div>
+    <p>${esc(r.summary)}</p>
+    ${r.documents.length ? table(r.documents, [{ label: "Document", render: (d) => esc(docName(d.document_id)) }, { label: "Type matches", render: (d) => tag(d.matches_declared_type) },
+      { label: "Observations", render: (d) => esc(d.observations.join("; ")) }, { label: "Red flags", render: (d) => d.red_flags.length ? `<span class="bad-text">${esc(d.red_flags.join("; "))}</span>` : "—" }]) : ""}
+    <h4>Checks (computed from the documents and profile, not by the AI)</h4>${table(a.checks, [
+      { label: "Document", render: (c) => c.document_id ? esc(docName(c.document_id)) : "<i>all</i>" }, { label: "Check", key: "check" },
+      { label: "Result", render: (c) => tag(c.status) }, { label: "Detail", key: "detail" }])}
+    ${r.missing_information.length ? `<h4>Missing</h4><ul>${r.missing_information.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}
+    ${r.customer_message ? `<p class="small"><b>Draft message to the customer:</b> ${esc(r.customer_message)}</p>` : ""}
+    ${a.flags.length ? `<p class="small"><b>Harness flags:</b> ${a.flags.map((f) => `<span class="chip">${esc(f)}</span>`).join(" ")}</p>` : ""}`;
+}
+
+async function customerDetail(v, id) {
+  const [c, kyc, checks, logA, logB] = await Promise.all([api(`customer/customers/${id}`), api(`customer/customers/${id}/kyc`),
+    api(`assistant/customers/${id}/kyc/assessments`, { quiet: true }).catch(() => []),
+    api(`customer/customers/${id}/access-log`, { quiet: true }).catch(() => []), api(`claims/access-log?customer_id=${id}`, { quiet: true }).catch(() => [])]);
+  const box = v.querySelector("#detail");
+  const docs = kyc.documents, latest = checks[0];
+  const log = [...logA.map((r) => ({ ...r, service: "customer" })), ...logB.map((r) => ({ ...r, service: "claims" }))]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 25);
+  box.innerHTML = `<div class="card" style="margin-top:14px">
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(c.full_name)} ${chip(c.kyc_status)}</h3><span class="muted">customer #${c.id} · ${esc(c.email)}</span></div>
+    <div class="grid">${stat("Date of birth", c.date_of_birth || "—")}${stat("Address", c.address || "—")}${stat("Phone", c.phone || "—")}${stat("Segment", c.segment)}</div>
+    <h3>Identity documents (KYC)</h3>
+    <p class="small">${kyc.can_verify ? `<span class="chip ok">ready to verify</span>` : `<span class="chip warn">cannot verify yet</span> missing: ${esc(kyc.missing.join("; "))}`}</p>
+    ${docs.length ? docs.map((d) => `<details class="doc"><summary>${tag("", KYC_LABELS[d.doc_type] || d.doc_type)} <b>${esc(d.filename)}</b> ${chip(d.status)}${riskTag(d)}
+        <span class="small muted">· ${esc(d.uploaded_by)} · ${esc(d.created_at.slice(0, 16).replace("T", " "))}${d.reviewed_by ? ` · reviewed by ${esc(d.reviewed_by)}` : ""}</span></summary>
+        <pre>${esc(d.content_text)}</pre>
+        ${d.review_note ? `<p class="small"><b>Review note:</b> ${esc(d.review_note)}</p>` : ""}
+        <div class="row"><button class="secondary" data-review="${d.id}" data-decision="accepted">Accept</button><button class="secondary" data-review="${d.id}" data-decision="rejected">Reject…</button></div>
+      </details>`).join("") : `<p class="muted">No identity documents uploaded yet.</p>`}
+    <form class="inline" id="addkyc" style="margin-top:8px">
+      <div><label>Add a document (staff)</label><select name="doc_type">${Object.entries(KYC_LABELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
+      <div><label>PDF or text file</label><input name="file" type="file" accept=".pdf,.txt,.md"></div>
+      <div style="grid-column:1/-1"><label>…or paste the text</label><textarea name="text" rows="2"></textarea></div>
+      <div><button class="secondary">Add document</button></div>
+    </form>
+    <div class="card ai-card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">AI KYC check</h3>
+        <button id="kycassess" ${docs.length ? "" : "disabled"}>${latest ? "Run again" : "Run AI KYC check"}</button></div>
+      <p class="small muted" style="margin-top:4px">Compares each document with the profile: name, date of birth, expiry, address and date of the address proof, and instructions hidden in the text. Advisory only: you accept or reject the documents.</p>
+      ${latest ? renderKycCheck(latest, docs) : `<p class="muted">No AI check yet.</p>`}
+    </div>
+    <h3>KYC status</h3>
+    <div class="row">${["verified", "pending", "rejected"].map((s) => `<button class="${s === "verified" ? "" : "secondary"}" data-status="${s}" ${s === c.kyc_status ? "disabled" : ""}>Set ${s}</button>`).join("")}</div>
+    <p class="small muted">"Verified" is refused by the customer service unless an identity document and a proof of address have been accepted.</p>
+    <h3>Access log</h3>
+    <p class="small muted" style="margin-top:0">Who read this customer's records (staff screens, and the assistant acting for a staff member).</p>
+    ${table(log, [{ label: "When", render: (r) => esc(r.created_at.slice(0, 19).replace("T", " ")) }, { label: "Who", key: "actor" },
+      { label: "Via", render: (r) => r.via === "assistant" ? `<span class="chip warn">AI assistant</span>` : esc(r.via) }, { label: "Service", key: "service" },
+      { label: "Record", render: (r) => `${esc(r.resource)} ${esc(r.record_id || "")}` }])}
+  </div>`;
+  box.querySelector("#addkyc").onsubmit = async (e) => {
+    e.preventDefault(); const body = await documentBody(e.target); if (!body) return;
+    await api(`customer/customers/${id}/kyc/documents`, { method: "POST", body }); toast("Document added"); customerDetail(v, id);
+  };
+  box.querySelector("#kycassess").onclick = async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = "Checking documents…";
+    try { await api(`assistant/customers/${id}/kyc/assess`, { method: "POST" }); toast("AI KYC check ready"); await customerDetail(v, id); }
+    catch { b.disabled = false; b.textContent = "Run AI KYC check"; }
+  };
+  box.onclick = async (e) => {
+    const r = e.target.closest("[data-review]");
+    if (r) {
+      let note = null;
+      if (r.dataset.decision === "rejected") { note = prompt("Why is this document rejected? (shown to the customer)"); if (!note) return; }
+      await api(`customer/customers/${id}/kyc/documents/${r.dataset.review}/review`, { method: "POST", body: { decision: r.dataset.decision, note } });
+      toast(`Document ${r.dataset.decision}`); return customerDetail(v, id);
+    }
+    const s = e.target.closest("[data-status]");
+    if (s) {
+      try { await api(`customer/customers/${id}/kyc`, { method: "PATCH", body: { kyc_status: s.dataset.status } }); toast(`KYC set to ${s.dataset.status}`); }
+      catch { return; }
+      customerDetail(v, id);
+    }
+  };
+}
+
 async function claimDetail(v, id) {
-  const c = await api(`claims/claims/${id}`);
+  const [c, docs, assessments] = await Promise.all([api(`claims/claims/${id}`), api(`claims/claims/${id}/documents`),
+    api(`assistant/claims/${id}/assessments`, { quiet: true }).catch(() => [])]);
   const box = v.querySelector("#detail");
   const open = ["submitted", "under_review"].includes(c.status);
   box.innerHTML = `<div class="card" style="margin-top:14px">
@@ -26,9 +149,26 @@ async function claimDetail(v, id) {
     <p>${esc(c.description)}</p>
     <div class="grid">${stat("Claimed", money(c.amount_claimed))}${stat("Payable", money(c.amount_approved))}${stat("Fraud score", c.fraud_score)}${stat("Incident", c.incident_date)}</div>
     <h3>Fraud signals</h3>${c.fraud_signals.length ? `<ul>${c.fraud_signals.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : `<p class="muted">None</p>`}
+    <h3>Supporting documents (${docs.length})</h3>
+    ${docs.length ? docs.map((d) => `<details class="doc"><summary>${tag("", DOC_LABELS[d.doc_type] || d.doc_type)} <b>${esc(d.filename)}</b>${riskTag(d)}
+        <span class="small muted">· ${esc(d.uploaded_by)} · ${esc(d.created_at.slice(0, 16).replace("T", " "))} · ${d.content_text.length.toLocaleString()} chars</span></summary>
+        <pre>${esc(d.content_text)}</pre></details>`).join("") : `<p class="muted">No documents uploaded yet.</p>`}
+    <form class="inline" id="adddoc" style="margin-top:8px">
+      <div><label>Add a document (staff)</label><select name="doc_type">${Object.entries(DOC_LABELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
+      <div><label>PDF or text file</label><input name="file" type="file" accept=".pdf,.txt,.md"></div>
+      <div style="grid-column:1/-1"><label>…or paste the text</label><textarea name="text" rows="2" placeholder="Paste a report received by email or post"></textarea></div>
+      <div><button class="secondary">Upload document</button></div></form>
+    <div class="card ai-card">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">AI claim assessment</h3>
+        <button id="assess">${assessments.length ? "Run again" : "Run AI assessment"}</button></div>
+      <p class="small muted" style="margin:4px 0 0">Reads the customer's details, the policy and its wording, the medical and accident documents, and previous claims, then recommends approve, reject or refer. It is advice only: you record the decision below.</p>
+      <div id="ai-body">${assessments.length ? renderAssessment(assessments[0], docs) : ""}</div>
+      ${assessments.length > 1 ? `<p class="small muted">Earlier runs: ${assessments.slice(1, 6).map((a) => `${esc(a.id)} ${tag(a.recommendation)} ${Math.round(a.confidence * 100)}%`).join(" · ")}</p>` : ""}
+    </div>
     <h3>Audit trail</h3>${table(c.events, [{ label: "When", render: (e) => esc(e.created_at.slice(0, 19).replace("T", " ")) }, { label: "Actor", key: "actor" }, { label: "Event", key: "event" }, { label: "Detail", key: "detail" }])}
     ${open ? `<h3>Decision</h3>
-      <div class="row">${c.status === "submitted" ? `<button class="secondary" id="review">Start review</button>` : ""}</div>
+      <div class="row">${c.status === "submitted" ? `<button class="secondary" id="review">Start review</button>` : ""}
+        ${assessments.length ? `<button class="secondary" id="usedraft">Fill in from the AI assessment</button>` : ""}</div>
       <form class="inline" id="decide">
         <div><label>Decision</label><select name="decision"><option value="approve">approve</option><option value="reject">reject</option></select></div>
         <div><label>Approved amount (before deductible)</label><input name="amount_approved" type="number" step="0.01" value="${c.amount_claimed}"></div>
@@ -38,10 +178,34 @@ async function claimDetail(v, id) {
   const rv = box.querySelector("#review");
   if (rv) rv.onclick = async () => { await api(`claims/claims/${id}/review`, { method: "POST" }); toast("Review started"); views.claims(v, id); };
   const f = box.querySelector("#decide");
+  const latest = assessments[0];
   if (f) f.onsubmit = async (e) => {
     e.preventDefault(); const d = formData(f);
-    await api(`claims/claims/${id}/decision`, { method: "POST", body: { decision: d.decision, notes: d.notes, amount_approved: d.decision === "approve" ? Number(d.amount_approved) : null } });
+    const ai = latest ? `${latest.id}: ${latest.recommendation} (${Math.round(latest.confidence * 100)}%)` : null;
+    await api(`claims/claims/${id}/decision`, { method: "POST", body: { decision: d.decision, notes: d.notes, ai_assessment: ai,
+      amount_approved: d.decision === "approve" ? Number(d.amount_approved) : null } });
     toast("Decision recorded"); views.claims(v, id);
+  };
+  const ud = box.querySelector("#usedraft");
+  if (ud) ud.onclick = () => {
+    const r = latest.result;
+    if (latest.recommendation === "refer") { toast("The AI recommends referral: investigate or request the missing information before deciding."); }
+    else f.decision.value = latest.recommendation;
+    if (r.recommended_amount != null) f.amount_approved.value = r.recommended_amount;
+    if (r.customer_explanation) f.notes.value = r.customer_explanation;
+    f.notes.focus();
+  };
+  box.querySelector("#assess").onclick = async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = "Assessing… (reading documents, policy and history)";
+    try { await api(`assistant/claims/${id}/assess`, { method: "POST" }); toast("AI assessment ready"); await claimDetail(v, id); }
+    catch { b.disabled = false; b.textContent = "Run AI assessment"; }
+  };
+  box.querySelector("#adddoc").onsubmit = async (e) => {
+    e.preventDefault(); const form = e.target;
+    const body = await documentBody(form);
+    if (!body) return;
+    await api(`claims/claims/${id}/documents`, { method: "POST", body });
+    toast("Document added"); claimDetail(v, id);
   };
 }
 
@@ -75,13 +239,11 @@ const views = {
   async customers(v) {
     const rows = await api("customer/customers");
     v.innerHTML = `<h2>Customers</h2>${table(rows, [
-      { label: "#", key: "id" }, { label: "Name", key: "full_name" }, { label: "Email", key: "email" }, { label: "Segment", key: "segment" },
+      { label: "#", key: "id" }, { label: "Name", render: (c) => `<a href="#" data-customer="${c.id}">${esc(c.full_name)}</a>` }, { label: "Email", key: "email" }, { label: "Segment", key: "segment" },
       { label: "KYC", render: (c) => chip(c.kyc_status) }, { label: "Since", render: (c) => esc(c.created_at.slice(0, 10)) },
-      { label: "Update KYC", render: (c) => `<select data-kyc="${c.id}" style="width:auto">${["pending", "verified", "rejected"].map((s) => `<option ${s === c.kyc_status ? "selected" : ""}>${s}</option>`).join("")}</select>` }])}`;
-    v.onchange = async (e) => {
-      const s = e.target.closest("[data-kyc]"); if (!s) return;
-      await api(`customer/customers/${s.dataset.kyc}/kyc`, { method: "PATCH", body: { kyc_status: s.value } }); toast("KYC updated"); views.customers(v);
-    };
+      { label: "", render: (c) => `<button class="secondary" data-customer="${c.id}">Review KYC</button>` }])}
+      <div id="detail"></div>`;
+    v.onclick = (e) => { const a = e.target.closest("[data-customer]"); if (a) { e.preventDefault(); customerDetail(v, a.dataset.customer); } };
   },
 
   async policies(v) {

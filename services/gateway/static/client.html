@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>InsureCo · My insurance</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" />
 <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
-<header class="top"><span class="logo">InsureCo</span><span class="muted">Customer portal</span><span class="who"></span></header>
+<header class="top"><span class="logo"><svg class="logo-mark" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 2 4 6v7.5C4 19.6 8.3 24.6 14 26c5.7-1.4 10-6.4 10-12.5V6L14 2Z"/><path class="tick" d="m9.5 14 3 3 6-6.5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>InsureCo</span><span class="muted">Customer portal</span><span class="who"></span></header>
 <nav class="tabs"></nav>
 <main><section class="view" id="view"></section></main>
 <script src="/static/common.js"></script>
 <script>
 const TABS = [
   { id: "home", label: "Overview" }, { id: "quote", label: "Get a quote" }, { id: "policies", label: "Policies" },
-  { id: "claims", label: "Claims" }, { id: "billing", label: "Billing" }, { id: "inbox", label: "Inbox" }, { id: "assistant", label: "Ask Ava (AI)" },
+  { id: "claims", label: "Claims" }, { id: "billing", label: "Billing" }, { id: "identity", label: "Identity check" }, { id: "inbox", label: "Inbox" }, { id: "assistant", label: "Ask Ava (AI)" },
 ];
 
 const views = {
@@ -98,9 +99,36 @@ const views = {
     };
   },
 
+  async identity(v) {
+    const me = await api("customer/customers/me");
+    const kyc = await api(`customer/customers/${me.id}/kyc`);
+    const verified = kyc.kyc_status === "verified";
+    v.innerHTML = `<h2>Identity check ${chip(kyc.kyc_status)}</h2>
+      <p class="muted">We need to confirm who you are before paying claims above 10,000. Upload one identity document and one proof of address. The name, date of birth and address must match your profile.</p>
+      ${verified ? `<p><span class="chip ok">Your identity is verified.</span> Nothing else is needed.</p>` :
+        kyc.missing.length ? `<p class="small"><b>Still needed:</b></p><ul>${kyc.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` :
+        `<p class="small">All required documents are accepted; our team will complete the check shortly.</p>`}
+      <h3>My documents</h3>${table(kyc.documents, [
+        { label: "Type", render: (d) => esc(KYC_LABELS[d.doc_type] || d.doc_type) }, { label: "File", key: "filename" }, { label: "Status", render: (d) => chip(d.status) },
+        { label: "Uploaded", render: (d) => esc(d.created_at.slice(0, 10)) }, { label: "Note from our team", key: "review_note" }])}
+      ${verified ? "" : `<h3>Upload a document</h3>
+      <p class="small muted" style="margin-top:0">Identity: passport, national ID card or driving licence (valid, not expired). Proof of address: utility bill or bank statement from the last 3 months. PDF or text, up to 5 MB.</p>
+      <form class="inline" id="kf">
+        <div><label>Document type</label><select name="doc_type">${Object.entries(KYC_LABELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
+        <div><label>File (PDF or text)</label><input name="file" type="file" accept=".pdf,.txt,.md"></div>
+        <div style="grid-column:1/-1"><label>…or paste the text</label><textarea name="text" rows="3"></textarea></div>
+        <div><button>Upload document</button></div></form>`}`;
+    const kf = v.querySelector("#kf");
+    if (kf) kf.onsubmit = async (e) => {
+      e.preventDefault(); const body = await documentBody(kf); if (!body) return;
+      await api(`customer/customers/${me.id}/kyc/documents`, { method: "POST", body }); toast("Document uploaded; our team will review it"); views.identity(v);
+    };
+  },
+
   async claims(v) {
     const [claims, pols] = await Promise.all([api("claims/claims/mine"), api("policy/policies/mine")]);
     const active = pols.filter((p) => p.status === "active");
+    const openClaims = claims.filter((c) => ["submitted", "under_review"].includes(c.status));
     v.innerHTML = `<h2>Claims</h2>
       <h3>File a new claim</h3>
       ${active.length ? `<form class="inline" id="cf">
@@ -113,7 +141,25 @@ const views = {
       <h3>My claims</h3>${table(claims, [
         { label: "Claim", key: "claim_number" }, { label: "Policy", key: "policy_number" }, { label: "Type", key: "claim_type" },
         { label: "Incident", key: "incident_date" }, { label: "Claimed", render: (c) => money(c.amount_claimed) },
-        { label: "Payable", render: (c) => money(c.amount_approved) }, { label: "Status", render: (c) => chip(c.status) }, { label: "Adjuster notes", key: "adjuster_notes" }])}`;
+        { label: "Payable", render: (c) => money(c.amount_approved) }, { label: "Status", render: (c) => chip(c.status) },
+        { label: "Documents", key: "document_count" }, { label: "Adjuster notes", key: "adjuster_notes" }])}
+      ${openClaims.length ? `<h3>Add a supporting document</h3>
+      <p class="small muted" style="margin-top:0">Medical reports and hospital bills for health claims; accident or police reports and repair estimates for accidents and theft. PDF or text, up to 5 MB.</p>
+      <form class="inline" id="df">
+        <div><label>Claim</label><select name="claim_id">${openClaims.map((c) => `<option value="${c.id}">${esc(c.claim_number)} · ${esc(c.claim_type)}</option>`).join("")}</select></div>
+        <div><label>Document type</label><select name="doc_type"><option value="medical_report">Medical report</option><option value="hospital_bill">Hospital bill</option>
+          <option value="accident_report">Accident report</option><option value="police_report">Police report</option><option value="repair_estimate">Repair estimate</option><option value="other">Other</option></select></div>
+        <div><label>File (PDF or text)</label><input name="file" type="file" accept=".pdf,.txt,.md"></div>
+        <div style="grid-column:1/-1"><label>…or paste the text</label><textarea name="text" rows="2"></textarea></div>
+        <div><button>Upload document</button></div></form>` : ""}`;
+    const df = v.querySelector("#df");
+    if (df) df.onsubmit = async (e) => {
+      e.preventDefault();
+      const body = await documentBody(df);
+      if (!body) return;
+      await api(`claims/claims/${df.claim_id.value}/documents`, { method: "POST", body });
+      toast("Document added to your claim"); views.claims(v);
+    };
     const f = v.querySelector("#cf");
     if (f) f.onsubmit = async (e) => {
       e.preventDefault(); const d = formData(f);

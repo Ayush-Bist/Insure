@@ -35,7 +35,9 @@ function toast(text, error = false) {
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (v) => v == null ? "—" : Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const STATUS_CLASS = { active: "ok", paid: "ok", approved: "ok", verified: "ok", ok: "ok", bound: "ok",
+const KYC_LABELS = { passport: "Passport", national_id: "National ID", driving_licence: "Driving licence", address_proof: "Proof of address" };
+const STATUS_CLASS = { active: "ok", paid: "ok", approved: "ok", verified: "ok", ok: "ok", bound: "ok", accepted: "ok", verify: "ok",
+  need_more_info: "warn", blocked: "bad",
   pending: "warn", submitted: "warn", under_review: "warn", open: "warn", running: "warn",
   cancelled: "bad", rejected: "bad", void: "bad", expired: "bad", refused: "bad", model_error: "bad", failed: "bad", step_limit: "bad" };
 const chip = (s) => `<span class="chip ${STATUS_CLASS[s] || ""}">${esc(s)}</span>`;
@@ -52,7 +54,8 @@ const stat = (label, value) => `<div class="card stat"><div class="label">${esc(
 function setupShell({ role, tabs, render }) {
   const user = Auth.user();
   if (!user || user.role !== role) { location.href = "/"; return null; }
-  document.querySelector(".who").innerHTML = `${esc(user.full_name)} · <a href="#" id="logout">Sign out</a>`;
+  const initials = (user.full_name || "?").split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  document.querySelector(".who").innerHTML = `<span class="avatar" aria-hidden="true">${esc(initials)}</span><span class="who-name">${esc(user.full_name)}</span><a href="#" id="logout">Sign out</a>`;
   document.getElementById("logout").onclick = (e) => { e.preventDefault(); Auth.clear(); location.href = "/"; };
   const nav = document.querySelector("nav.tabs");
   nav.innerHTML = tabs.map((t) => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join("");
@@ -82,7 +85,7 @@ async function renderChat(view, { assistantName, placeholder, suggestions }) {
   view.innerHTML = `
     <div class="row" style="justify-content:space-between;margin-bottom:8px">
       <h2 style="margin:0">${esc(assistantName)}</h2>
-      <span class="small muted">${cfg ? `model: ${esc(cfg.model)}${cfg.credentials_configured ? "" : " (offline mode — set ANTHROPIC_API_KEY for Claude)"}` : ""}</span>
+      <span class="chip">${cfg ? `model: ${esc(cfg.model)}${cfg.credentials_configured ? "" : " (offline mode: no API key configured)"}` : ""}</span>
     </div>
     <div class="chat">
       <div class="sessions"><button class="secondary" id="new-chat" style="width:100%;margin-bottom:8px">+ New chat</button><div id="session-list"></div></div>
@@ -154,4 +157,20 @@ async function renderChat(view, { assistantName, placeholder, suggestions }) {
   };
   add("event", `Ask ${assistantName} anything. Actions that change your data always ask for your approval first.`);
   loadSessions();
+}
+
+// Builds a claim-document upload body from a form with `doc_type`, `file` and `text` fields.
+// Files go as base64 (the claims service extracts text from PDFs); pasted text goes as-is.
+async function documentBody(form) {
+  const file = form.file.files[0], text = form.text.value.trim();
+  if (!file && !text) { toast("Choose a file or paste the text", true); return null; }
+  if (!file) return { doc_type: form.doc_type.value, filename: "pasted-text.txt", text };
+  if (file.size > 5 * 1024 * 1024) { toast("File is larger than 5 MB", true); return null; }
+  const b64 = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+  return { doc_type: form.doc_type.value, filename: file.name, content_base64: b64 };
 }

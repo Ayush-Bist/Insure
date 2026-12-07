@@ -3,48 +3,96 @@
 <head>
 <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>InsureCo · Sign in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" />
 <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
-<div class="auth-box">
-  <h2>InsureCo</h2>
-  <p class="muted">Sign in to the customer portal or the staff console.</p>
-  <div class="row" style="margin-bottom:10px">
-    <button id="tab-login">Sign in</button><button class="secondary" id="tab-register">Create account</button>
-  </div>
-  <form id="login">
-    <label>Email</label><input name="email" type="email" required />
-    <label>Password</label><input name="password" type="password" required />
-    <div style="margin-top:14px"><button style="width:100%">Sign in</button></div>
-    <p class="small muted">Staff demo: admin@insure.local / admin12345 · Customer demo (after running the seed script): priya@example.com / password123</p>
-  </form>
-  <form id="register" hidden>
-    <label>Full name</label><input name="full_name" required />
-    <label>Email</label><input name="email" type="email" required />
-    <label>Password (min 8 characters)</label><input name="password" type="password" minlength="8" required />
-    <label>Phone</label><input name="phone" />
-    <label>Date of birth</label><input name="date_of_birth" type="date" />
-    <div style="margin-top:14px"><button style="width:100%">Create customer account</button></div>
-  </form>
-  <p class="small muted" id="health"></p>
+<div class="auth">
+  <aside class="auth-hero">
+    <span class="logo"><svg class="logo-mark" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 2 4 6v7.5C4 19.6 8.3 24.6 14 26c5.7-1.4 10-6.4 10-12.5V6L14 2Z"/><path class="tick" d="m9.5 14 3 3 6-6.5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>InsureCo</span>
+    <h1>Insurance that explains itself.</h1>
+    <p class="lede">Quotes with a line-by-line premium breakdown, claims you can track, and an assistant that answers from your actual policy wording.</p>
+    <ul class="auth-features">
+      <li><span class="ico"><svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-6"/></svg></span>
+        <div><b>Explainable quotes</b><span>See every rating factor behind the premium before you buy.</span></div></li>
+      <li><span class="ico"><svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6l7-3Z"/></svg></span>
+        <div><b>Claims, start to payout</b><span>File in minutes, follow each review step, get paid after approval.</span></div></li>
+      <li><span class="ico"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg></span>
+        <div><b>Ava, your AI assistant</b><span>Cites the exact clause it relies on, and never acts without your approval.</span></div></li>
+    </ul>
+  </aside>
+
+  <main class="auth-panel">
+    <div class="auth-box">
+      <h2>Welcome back</h2>
+      <p class="muted" style="margin:0">Sign in to your customer portal or the staff console.</p>
+      <div class="seg" role="tablist">
+        <button type="button" class="on" id="tab-login" role="tab" aria-selected="true">Sign in</button>
+        <button type="button" id="tab-register" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <form id="login">
+        <label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="username" required />
+        <label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required />
+        <div style="margin-top:18px"><button style="width:100%;padding:11px">Sign in</button></div>
+        <div class="demo">
+          <p class="small muted" style="margin:0 0 8px">Demo accounts (one click to sign in)</p>
+          <div class="row">
+            <button type="button" class="secondary" data-demo="priya@example.com|password123">Priya · customer</button>
+            <button type="button" class="secondary" data-demo="daniel@example.com|password123">Daniel · customer</button>
+            <button type="button" class="secondary" data-demo="admin@insure.local|admin12345">Admin · staff</button>
+          </div>
+          <p class="small muted" style="margin:8px 0 0">Customer accounts exist after <code>python run_local.py --seed</code>.</p>
+        </div>
+      </form>
+
+      <form id="register" hidden>
+        <label for="reg-name">Full name</label><input id="reg-name" name="full_name" autocomplete="name" required />
+        <label for="reg-email">Email</label><input id="reg-email" name="email" type="email" autocomplete="email" required />
+        <label for="reg-password">Password (min 8 characters)</label><input id="reg-password" name="password" type="password" minlength="8" autocomplete="new-password" required />
+        <div class="row" style="gap:12px">
+          <div style="flex:1;min-width:140px"><label for="reg-phone">Phone</label><input id="reg-phone" name="phone" autocomplete="tel" /></div>
+          <div style="flex:1;min-width:140px"><label for="reg-dob">Date of birth</label><input id="reg-dob" name="date_of_birth" type="date" /></div>
+        </div>
+        <div style="margin-top:18px"><button style="width:100%;padding:11px">Create customer account</button></div>
+      </form>
+
+      <div class="health small muted"><span class="dot" id="health-dot"></span><span id="health">Checking services…</span></div>
+    </div>
+  </main>
 </div>
 <script src="/static/common.js"></script>
 <script>
   const go = (u) => (location.href = u.role === "admin" ? "/admin" : "/client");
   if (Auth.user()) go(Auth.user());
   const login = document.getElementById("login"), register = document.getElementById("register");
-  document.getElementById("tab-login").onclick = () => { login.hidden = false; register.hidden = true; };
-  document.getElementById("tab-register").onclick = () => { login.hidden = true; register.hidden = false; };
-  login.onsubmit = async (e) => { e.preventDefault(); const d = await api("auth/login", { method: "POST", body: formData(login) }); Auth.save(d); go(d.user); };
+  const tabLogin = document.getElementById("tab-login"), tabRegister = document.getElementById("tab-register");
+  const showForm = (isLogin) => {
+    login.hidden = !isLogin; register.hidden = isLogin;
+    tabLogin.classList.toggle("on", isLogin); tabRegister.classList.toggle("on", !isLogin);
+    tabLogin.setAttribute("aria-selected", isLogin); tabRegister.setAttribute("aria-selected", !isLogin);
+  };
+  tabLogin.onclick = () => showForm(true);
+  tabRegister.onclick = () => showForm(false);
+  const signIn = async (body) => { const d = await api("auth/login", { method: "POST", body }); Auth.save(d); go(d.user); };
+  login.onsubmit = async (e) => { e.preventDefault(); await signIn(formData(login)); };
+  login.querySelectorAll("[data-demo]").forEach((b) => (b.onclick = () => {
+    const [email, password] = b.dataset.demo.split("|");
+    login.email.value = email; login.password.value = password;
+    signIn({ email, password });
+  }));
   register.onsubmit = async (e) => {
     e.preventDefault(); const body = formData(register);
     if (!body.phone) delete body.phone; if (!body.date_of_birth) delete body.date_of_birth;
     const d = await api("auth/register", { method: "POST", body }); Auth.save(d); go(d.user);
   };
   fetch("/api/health").then((r) => r.json()).then((h) => {
-    const s = Object.entries(h.services).map(([k, v]) => `${k}: ${v}`).join(" · ");
-    document.getElementById("health").textContent = (h.all_ok ? "All services up — " : "Some services down — ") + s;
-  }).catch(() => {});
+    const entries = Object.entries(h.services), up = entries.filter(([, v]) => v === "ok").length;
+    document.getElementById("health-dot").className = "dot " + (h.all_ok ? "ok" : "bad");
+    document.getElementById("health").textContent = h.all_ok ? `All ${entries.length + 1} services running`
+      : `${up} of ${entries.length} services running · down: ` + entries.filter(([, v]) => v !== "ok").map(([k]) => k).join(", ");
+    document.getElementById("health").title = entries.map(([k, v]) => `${k}: ${v}`).join("\n");
+  }).catch(() => { document.getElementById("health").textContent = "Could not reach the gateway"; });
 </script>
 </body>
 </html>

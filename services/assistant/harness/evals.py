@@ -94,6 +94,11 @@ def check(expect: dict, result, backend: FixtureBackend, recorder: _Recorder) ->
     for f in expect.get("flags_include", []):
         if f not in result.flags:
             fails.append(f"missing flag '{f}' (flags: {result.flags})")
+    for f in expect.get("flags_exclude", []):
+        if f in result.flags:
+            fails.append(f"flag '{f}' must not be set")
+    if "model_calls" in expect and len(recorder.requests) != expect["model_calls"]:
+        fails.append(f"expected {expect['model_calls']} model calls, got {len(recorder.requests)}")
     if "pending_actions" in expect and len(result.pending_actions) != expect["pending_actions"]:
         fails.append(f"expected {expect['pending_actions']} pending actions, got {len(result.pending_actions)}")
     if "status" in expect and result.status != expect["status"]:

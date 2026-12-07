@@ -1,11 +1,5 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-httpx>=0.27
-pydantic>=2.7
-pyjwt>=2.8
-anthropic>=2.15
+# Local development: everything every service needs, plus the test runner.
+# Docker images install only their own set from requirements/ (see services/<name>/Dockerfile).
+-r requirements/assistant.txt
+-r requirements/knowledge.txt
 pytest>=8
-openai>=1.40
-qdrant-client>=1.12
-fastembed>=0.5
-azure-storage-blob>=12.19

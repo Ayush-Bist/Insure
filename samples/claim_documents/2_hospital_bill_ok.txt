@@ -1,0 +1,9 @@
+CITY GENERAL HOSPITAL - FINAL BILL
+Admission 2026-11-20 to 2026-11-23
+Room (2 nights)            900.00
+X-ray and imaging          350.00
+Fracture reduction + cast 1,600.00
+Medicines                  250.00
+Consultation fees          700.00
+TOTAL                    3,800.00
+Status: unpaid, to be claimed from insurer

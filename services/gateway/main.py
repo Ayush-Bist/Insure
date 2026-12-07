@@ -67,7 +67,8 @@ async def proxy(service: str, path: str, request: Request):
     ip = request.client.host if request.client else "unknown"
     if _rate_limited(ip, _bucket(service, path)):
         return JSONResponse({"detail": "rate limit exceeded, slow down"}, status_code=429, headers={"retry-after": "60"})
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS}
+    # x-caller labels internal calls in the access log; outside requests may not set it.
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS | {"x-caller"}}
     headers["x-request-id"] = request.headers.get("x-request-id", uuid.uuid4().hex[:12])
     headers["x-forwarded-for"] = ip
     try:

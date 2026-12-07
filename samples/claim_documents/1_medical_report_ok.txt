@@ -1,0 +1,7 @@
+CITY GENERAL HOSPITAL - DISCHARGE SUMMARY
+Patient: (test patient)        Admitted: 2026-11-20   Discharged: 2026-11-23
+Diagnosis: Closed fracture of the left radius (wrist) after a fall at home.
+Treatment: X-ray confirmed fracture. Closed reduction under local anaesthesia, cast applied.
+Two nights observation. No complications.
+Follow-up: orthopaedic review in 6 weeks.
+Attending physician: Dr. A. Rao, Orthopaedics

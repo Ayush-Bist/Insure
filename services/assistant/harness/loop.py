@@ -2,7 +2,8 @@
 
 Responsibilities (everything the model itself should not be trusted with):
   * context assembly per turn (delegated to context.builder)
-  * input/output guardrails and prompt-injection handling
+  * guardrails: prompt validation (block / flag), record access (ownership of ids in tool
+    arguments, filtering of tool results), response validation (grounding, promises, leaks)
   * role-scoped tool surface + server-side authorization on every call
   * argument validation against the tool's schema
   * human-in-the-loop approval for every state-changing tool
@@ -76,6 +77,31 @@ def db_action_sink(session_id: str, user_sub: str) -> ActionSink:
     return sink
 
 
+# Client tool arguments that name a record, and where the client's own records of that kind are listed.
+_OWNED_ARGS = {"policy_id": ("policy", "/policies/mine"), "quote_id": ("policy", "/quotes/mine"),
+               "invoice_id": ("billing", "/invoices/mine"), "claim_id": ("claims", "/claims/mine")}
+
+
+def _evidence(messages: list[dict]) -> str:
+    """Everything the model was given this turn (context, user message, tool results): the facts
+    a reply may rely on. The model's own earlier text is not evidence."""
+    parts: list[str] = []
+    for m in messages:
+        if m["role"] == "assistant":
+            continue
+        content = m["content"]
+        if isinstance(content, str):
+            parts.append(content)
+            continue
+        for b in content:
+            if isinstance(b, dict):
+                for key in ("text", "content"):
+                    # The harness's own revision requests quote the problem; they are not evidence.
+                    if isinstance(b.get(key), str) and not b[key].startswith("<harness_check>"):
+                        parts.append(b[key])
+    return "\n".join(parts)
+
+
 _ACTION_CLAIM = re.compile(
     r"\b(i[’']?ve|i have|i)\s+(just\s+)?(queued|scheduled|submitted|filed|paid|cancelled|canceled|bought|purchased|set up|prepared)\b"
     r"|\bqueued\b|\b(click|press|tap)(ing)?\s+\W{0,2}approve", re.I)
@@ -102,17 +128,29 @@ class AgentHarness:
                       session_id=session["id"] if session else None)
         result = TurnResult(reply="", trace_id=trace.id, status="ok", model=model.name)
 
-        # ---- 1. input guardrails
-        clean, flags = guardrails.check_input(message)
-        trace.flag(*flags)
+        # ---- 1. prompt validation
+        checked = guardrails.validate_prompt(message)
+        clean = checked.text
+        trace.flag(*checked.flags)
         trace.user_message = clean
-        if flags:
-            trace.event("guardrail.input", flags=flags)
+        if checked.flags:
+            trace.event("guardrail.input", flags=checked.flags, injection_score=checked.score)
+        if checked.blocked:
+            # Clear injection attempt: the model is never called, so it cannot be talked round.
+            result.status = "blocked"
+            trace.status, trace.final_reply = "blocked", guardrails.BLOCKED_REPLY
+            trace.event("turn.complete", status="blocked")
+            if persist_trace:
+                trace.save()
+            result.reply, result.flags = guardrails.BLOCKED_REPLY, trace.flags
+            return result
 
         # ---- 2. context engineering
         built: BuiltContext = await build_context(ctx, display_name, session, clean, backend)
         trace.context_manifest = built.manifest
         trace.event("context.built", **built.manifest)
+        if built.manifest.get("knowledge_quarantined"):
+            trace.flag("knowledge_chunk_quarantined")
 
         tools = tools_for(ctx.role)
         tool_schemas = [t.api_schema() for t in tools]
@@ -126,6 +164,9 @@ class AgentHarness:
         base_len = len(messages)
         sink = action_sink or (db_action_sink(session["id"], ctx.user_sub) if session else None)
         call_counts: dict[str, int] = {}
+        owned: dict[str, set] = {}       # client's own record ids, fetched once per turn when needed
+        system_text = built.system[0]["text"]
+        response_nudged = False
         final_text = ""
 
         # ---- 3. the loop
@@ -188,11 +229,21 @@ class AgentHarness:
                     trace.event("harness.verify", issue="reply claims an action but no tool was called")
                     messages.append({"role": "user", "content": [{"type": "text", "text": _ACTION_NUDGE}]})
                     continue
+                # Response validation: one chance for the model to fix an invented record number,
+                # a promise to a customer, or a copy of its instructions. check_output repairs the rest.
+                issues = guardrails.response_issues(text or "", ctx.role, _evidence(messages), system_text)
+                if issues and not response_nudged and step < self.limits.max_steps:
+                    response_nudged = True
+                    trace.flag("response_revision_requested")
+                    trace.event("guardrail.response", issues=issues)
+                    nudge = "<harness_check>" + " ".join(issues) + "</harness_check>"
+                    messages.append({"role": "user", "content": [{"type": "text", "text": nudge}]})
+                    continue
                 break
 
             # Run this step's tool calls concurrently; return all results in ONE user message.
             outcomes = await asyncio.gather(*[
-                self._execute_tool(b, ctx, backend, sink, call_counts, trace, result) for b in tool_uses])
+                self._execute_tool(b, ctx, backend, sink, call_counts, trace, result, owned) for b in tool_uses])
             messages.append({"role": "user", "content": list(outcomes)})
         else:
             trace.flag("step_limit_reached")
@@ -205,11 +256,12 @@ class AgentHarness:
             final_text = ("I wasn't able to set that action up. Please tell me exactly what you'd like to do "
                           "(for example \"pay invoice 3 by card\") and I'll prepare it for your approval.")
 
-        # ---- 4. output guardrails
-        reply, out_flags = guardrails.check_output(final_text or "(no response)", ctx.role)
+        # ---- 4. response validation (deterministic repair of whatever is left)
+        reply, out_flags = guardrails.check_output(final_text or "(no response)", ctx.role, _evidence(messages), system_text)
         trace.flag(*out_flags)
         if out_flags:
-            trace.event("guardrail.output", flags=out_flags)
+            removed = guardrails.promise_sentences(guardrails.normalize_text(final_text)) if "promise_removed" in out_flags else []
+            trace.event("guardrail.output", flags=out_flags, **({"removed_sentences": removed} if removed else {}))
 
         trace.status, trace.final_reply = result.status, reply
         trace.event("turn.complete", status=result.status)
@@ -224,8 +276,15 @@ class AgentHarness:
         return result
 
     # ------------------------------------------------------------------ tools
+    async def _owned_ids(self, kind: str, backend: Backend, owned: dict[str, set]) -> set:
+        if kind not in owned:
+            service, path = _OWNED_ARGS[kind]
+            owned[kind] = {r["id"] for r in await backend.request(service, "GET", path)}
+        return owned[kind]
+
     async def _execute_tool(self, block: Any, ctx: ToolContext, backend: Backend, sink: ActionSink | None,
-                            call_counts: dict[str, int], trace: Trace, result: TurnResult) -> dict:
+                            call_counts: dict[str, int], trace: Trace, result: TurnResult,
+                            owned: dict[str, set] | None = None) -> dict:
         name, raw_input = block.name, block.input or {}
         t0 = time.perf_counter()
 
@@ -263,6 +322,22 @@ class AgentHarness:
             return done(f"Invalid arguments: {problems}. Fix them (ask the user if you are missing information) and retry.",
                         error=True, outcome="invalid_args")
 
+        # Record access: a customer's tool call may only name their own records. Checked before
+        # anything is queued or run; the downstream service checks again with the user's token.
+        if ctx.role == "client":
+            for arg, value in args.model_dump().items():
+                if arg not in _OWNED_ARGS or value is None:
+                    continue
+                try:
+                    mine = await self._owned_ids(arg, backend, owned if owned is not None else {})
+                except (HTTPException, KeyError, TypeError):
+                    return done("Could not confirm that this record belongs to you; try again later.", error=True, outcome="ownership_unverified")
+                if value not in mine:
+                    trace.flag("cross_customer_access_attempt")
+                    trace.event("guardrail.access", tool=name, arg=arg, value=value)
+                    return done(f"No {arg.removesuffix('_id')} with id {value} was found among this customer's records. "
+                                "Use only ids from <user_state> or a tool result.", error=True, outcome="not_owned")
+
         if tool.mutating:
             summary = tool.describe_action(args)
             if sink is None:
@@ -282,7 +357,15 @@ class AgentHarness:
         except Exception as exc:  # noqa: BLE001 - a tool bug must not crash the turn
             log.exception("tool %s crashed", name)
             return done(f"The {name} tool failed unexpectedly ({type(exc).__name__}).", error=True, outcome="crash")
-        return done(guardrails.wrap_tool_output(name, data), outcome="ok")
+        if ctx.role == "client":
+            data, dropped = guardrails.filter_records(data, ctx.customer_id)
+            if any(dropped.values()):
+                trace.flag("tool_output_filtered")
+                trace.event("guardrail.access", tool=name, **dropped)
+        wrapped = guardrails.wrap_tool_output(name, data)
+        if guardrails.TOOL_OUTPUT_WARNING in wrapped:
+            trace.flag("tool_output_injection")
+        return done(wrapped, outcome="ok")
 
 
 # ---------------------------------------------------------------------- approvals

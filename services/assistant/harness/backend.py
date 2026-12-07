@@ -26,7 +26,7 @@ class ServiceBackend:
         self._token = token
 
     async def request(self, service, method, path, *, json=None, params=None):
-        return await call(service, method, path, token=self._token, json=json, params=params)
+        return await call(service, method, path, token=self._token, caller="assistant", json=json, params=params)
 
 
 class FixtureBackend:

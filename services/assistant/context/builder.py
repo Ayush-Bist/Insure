@@ -20,6 +20,7 @@ from datetime import date
 from fastapi import HTTPException
 
 from ..harness.backend import Backend
+from ..harness.guardrails import filter_records
 from ..harness.tools import ToolContext
 from ..store import db
 from .budget import Section, pack
@@ -48,15 +49,17 @@ def _money(v) -> str:
     return f"{float(v):,.2f}"
 
 
-async def client_state(backend: Backend) -> str:
+async def client_state(backend: Backend, customer_id: int | None = None) -> str:
     profile, policies, claims, invoices = await asyncio.gather(
         _safe(backend.request("customer", "GET", "/customers/me"), None),
         _safe(backend.request("policy", "GET", "/policies/mine"), []),
         _safe(backend.request("claims", "GET", "/claims/mine"), []),
         _safe(backend.request("billing", "GET", "/invoices/mine"), []))
+    # Record-access guardrail, second line: only this customer's records, no internal fields.
+    policies, claims, invoices = (filter_records(rows, customer_id)[0] for rows in (policies, claims, invoices))
     lines = []
     if isinstance(profile, dict) and "_unavailable" not in profile:
-        lines.append(f"Customer #{profile['id']} {profile['full_name']} | KYC: {profile['kyc_status']} | segment: {profile['segment']}")
+        lines.append(f"Customer #{profile['id']} {profile['full_name']} | KYC: {profile['kyc_status']}")
     lines.append(f"Policies ({len(policies)}):")
     lines += [f"  - id={p['id']} {p['policy_number']} {p['product_name']} [{p['status']}] cover {_money(p['coverage_amount'])}, "
               f"deductible {_money(p['deductible'])}, premium {_money(p['annual_premium'])}/yr, {p['start_date']}..{p['end_date']}"
@@ -101,7 +104,7 @@ async def build_context(ctx: ToolContext, display_name: str, session: dict | Non
     last_user = next((l for l in reversed(transcript.splitlines()) if l.startswith("[user]")), "")
     # User state and knowledge retrieval are independent; fetch them in parallel.
     state, retrieval = await asyncio.gather(
-        admin_state(backend) if ctx.role == "admin" else client_state(backend),
+        admin_state(backend) if ctx.role == "admin" else client_state(backend, ctx.customer_id),
         retrieve(backend, f"{message} {last_user[7:]}".strip(), k=3))
     knowledge, sources = retrieval.render(), retrieval.sources
 
@@ -132,5 +135,6 @@ async def build_context(ctx: ToolContext, display_name: str, session: dict | Non
         manifest={"budget_tokens": budget_tokens, "used_tokens_est": packed.used_tokens,
                   "sections": packed.manifest, "knowledge_sources": sources,
                   "knowledge_chunks": [{"chunk_id": h["chunk_id"], "score": h["score"]} for h in retrieval.hits],
-                  **({"knowledge_error": retrieval.error} if retrieval.error else {})},
+                  **({"knowledge_error": retrieval.error} if retrieval.error else {}),
+                  **({"knowledge_quarantined": retrieval.quarantined} if retrieval.quarantined else {})},
     )

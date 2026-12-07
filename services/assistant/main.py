@@ -16,6 +16,8 @@ from common.app_factory import create_app
 from common.db import loads
 from common.security import Principal, require_admin, require_roles
 
+from .adjudication import assess_claim, list_assessments
+from .kyc_check import assess_kyc, list_kyc_assessments
 from .context import memory
 from .harness.backend import ServiceBackend
 from .harness.evals import load_scenarios, run_suite
@@ -97,6 +99,31 @@ def harness_config(p: Principal = Depends(user_only)):
         "limits": lim.__dict__,
         "tools": [{"name": t.name, "mutating": t.mutating, "description": t.description} for t in tools_for(p.role)],
     }
+
+
+# ---------------------------------------------------------------- admin: AI claim assessment
+@app.post("/claims/{claim_id}/assess")
+async def assess(claim_id: int, p: Principal = Depends(require_admin)):
+    """Recommend approve / reject / refer for a claim. Advisory only: the adjuster decides
+    in the claims service. Evidence is read with the adjuster's own token."""
+    return await assess_claim(harness.model, ServiceBackend(p.token), claim_id, p.email or p.sub)
+
+
+@app.get("/claims/{claim_id}/assessments")
+def claim_assessments(claim_id: int, _: Principal = Depends(require_admin)):
+    return list_assessments(claim_id)
+
+
+# ---------------------------------------------------------------- admin: AI KYC check
+@app.post("/customers/{customer_id}/kyc/assess")
+async def assess_customer_kyc(customer_id: int, p: Principal = Depends(require_admin)):
+    """Advisory review of a customer's identity documents; staff accept or reject them in the customer service."""
+    return await assess_kyc(harness.model, ServiceBackend(p.token), customer_id, p.email or p.sub)
+
+
+@app.get("/customers/{customer_id}/kyc/assessments")
+def customer_kyc_assessments(customer_id: int, _: Principal = Depends(require_admin)):
+    return list_kyc_assessments(customer_id)
 
 
 # ---------------------------------------------------------------- admin: observability + evals

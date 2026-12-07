@@ -29,7 +29,7 @@ async def call(service: str, method: str, path: str, *, token: str | None = None
     try:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT_SECONDS) as client:
             resp = await client.request(method, url, json=json, params=params,
-                                        headers={"Authorization": f"Bearer {bearer}"})
+                                        headers={"Authorization": f"Bearer {bearer}", "x-caller": caller})
     except httpx.HTTPError as exc:
         log.warning("call %s %s failed: %s", method, url, exc)
         raise ServiceError(503, f"{service} service unavailable")

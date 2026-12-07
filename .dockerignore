@@ -1,5 +1,17 @@
+# Keep the build context small and secrets out of images.
+.env
+.env.*
+!.env.example
+.git
+.venv
+venv
 data
 data_test
+tests
+samples
+scripts
 **/__pycache__
-.env
-.git
+**/*.pyc
+.pytest_cache
+.vscode
+.idea

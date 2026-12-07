@@ -1,5 +1,6 @@
-"""Claims service: first notice of loss (client), adjudication workflow (admin),
-rule-based fraud scoring, and a full audit trail."""
+"""Claims service: first notice of loss (client), supporting documents (medical reports,
+accident/police reports, bills), adjudication workflow (admin), rule-based fraud scoring,
+and a full audit trail."""
 from __future__ import annotations
 
 import secrets
@@ -9,16 +10,21 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from common.access import ACCESS_LOG_SCHEMA, project, read_access_log, record_access
 from common.app_factory import create_app
 from common.db import Database, dumps, loads, utcnow
+from common.documents import MAX_DOCUMENT_CHARS, DocumentBody, document_text, extract_text  # noqa: F401 (re-exported)
 from common.http import call, notify
+from common.prompt_guard import score_text
 from common.security import (Principal, any_user, ensure_owner_or_staff, require_admin,
-                             require_admin_or_service, require_client)
+                             require_admin_or_service, require_client, require_roles)
 
 SERVICE = "claims"
 app = create_app(SERVICE)
 
 STATUSES = ("submitted", "under_review", "approved", "rejected", "paid")
+DOC_TYPES = ("medical_report", "hospital_bill", "accident_report", "police_report", "repair_estimate", "other")
+MAX_DOCUMENTS_PER_CLAIM = 20
 
 db = Database(SERVICE, """
 CREATE TABLE IF NOT EXISTS claims (
@@ -48,7 +54,16 @@ CREATE TABLE IF NOT EXISTS claim_events (
     detail TEXT,
     created_at TEXT NOT NULL
 );
-""")
+CREATE TABLE IF NOT EXISTS claim_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id INTEGER NOT NULL REFERENCES claims(id),
+    doc_type TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content_text TEXT NOT NULL,
+    uploaded_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+""" + ACCESS_LOG_SCHEMA)
 
 
 def _event(claim_id: int, actor: str, event: str, detail: str = "") -> None:
@@ -57,16 +72,16 @@ def _event(claim_id: int, actor: str, event: str, detail: str = "") -> None:
 
 
 def _out(c: dict, with_events: bool = False) -> dict:
-    out = {**c, "fraud_signals": loads(c["fraud_signals"], [])}
+    out = {**c, "fraud_signals": loads(c["fraud_signals"], []),
+           "document_count": db.scalar("SELECT COUNT(*) FROM claim_documents WHERE claim_id=?", (c["id"],))}
     if with_events:
         out["events"] = db.all("SELECT actor,event,detail,created_at FROM claim_events WHERE claim_id=? ORDER BY id", (c["id"],))
     return out
 
 
 def _client_view(c: dict) -> dict:
-    """Clients never see internal fraud scoring or adjuster assignment."""
-    hidden = {"fraud_score", "fraud_signals", "assigned_to"}
-    return {k: v for k, v in c.items() if k not in hidden}
+    """Clients never see internal fraud scoring or adjuster assignment (list in common.access)."""
+    return project("claim", c, "client")
 
 
 def _get(claim_id: int) -> dict:
@@ -109,6 +124,18 @@ class DecisionIn(BaseModel):
     decision: Literal["approve", "reject"]
     amount_approved: float | None = Field(default=None, ge=0)
     notes: str = Field(min_length=3, max_length=2000)
+    ai_assessment: str | None = Field(default=None, max_length=200,
+                                      description="AI assessment the adjuster consulted, e.g. 'AIA-1a2b: refer (0.70)'; kept in the audit trail")
+
+
+class DocumentIn(DocumentBody):
+    doc_type: Literal[DOC_TYPES]  # type: ignore[valid-type]
+
+
+def _doc_view(d: dict, p: Principal) -> dict:
+    """Staff also see whether the document contains text aimed at reviewers or the AI."""
+    risk = score_text(d["content_text"])
+    return project("claim_document", {**d, "injection_risk": {"score": risk.score, "labels": risk.labels}}, p.role)
 
 
 @app.post("/claims", status_code=201)
@@ -171,8 +198,39 @@ def list_claims(status: str | None = None, customer_id: int | None = None, min_f
 def get_claim(claim_id: int, p: Principal = Depends(any_user)):
     c = _get(claim_id)
     ensure_owner_or_staff(p, c["customer_id"])
+    record_access(db, p, "claim", claim_id, c["customer_id"])
     out = _out(c, with_events=True)
     return _client_view(out) if p.is_client else out
+
+
+@app.post("/claims/{claim_id}/documents", status_code=201)
+def add_document(claim_id: int, body: DocumentIn, p: Principal = Depends(require_roles("client", "admin"))):
+    c = _get(claim_id)
+    ensure_owner_or_staff(p, c["customer_id"])
+    if p.is_client and c["status"] not in ("submitted", "under_review"):
+        raise HTTPException(409, f"claim is {c['status']}; documents can only be added while it is open")
+    text = document_text(body)
+    if db.scalar("SELECT COUNT(*) FROM claim_documents WHERE claim_id=?", (claim_id,)) >= MAX_DOCUMENTS_PER_CLAIM:
+        raise HTTPException(409, f"a claim can have at most {MAX_DOCUMENTS_PER_CLAIM} documents")
+    actor = f"{'client' if p.is_client else 'admin'}:{p.email or p.sub}"
+    did = db.execute("INSERT INTO claim_documents (claim_id,doc_type,filename,content_text,uploaded_by,created_at) VALUES (?,?,?,?,?,?)",
+                     (claim_id, body.doc_type, body.filename, text, actor, utcnow()))
+    _event(claim_id, actor, "document_added", f"{body.doc_type}: {body.filename}")
+    return _doc_view(db.one("SELECT * FROM claim_documents WHERE id=?", (did,)), p)
+
+
+@app.get("/claims/{claim_id}/documents")
+def list_documents(claim_id: int, p: Principal = Depends(any_user)):
+    c = _get(claim_id)
+    ensure_owner_or_staff(p, c["customer_id"])
+    record_access(db, p, "claim_documents", claim_id, c["customer_id"])
+    return [_doc_view(d, p) for d in db.all("SELECT * FROM claim_documents WHERE claim_id=? ORDER BY id", (claim_id,))]
+
+
+@app.get("/access-log")
+def access_log(customer_id: int, _: Principal = Depends(require_admin)):
+    """Who (staff, or the assistant acting for staff) read this customer's claims and documents."""
+    return read_access_log(db, customer_id)
 
 
 @app.post("/claims/{claim_id}/review")
@@ -185,6 +243,10 @@ async def start_review(claim_id: int, p: Principal = Depends(require_admin)):
     await notify(SERVICE, customer_id=c["customer_id"], subject="Claim under review",
                  body=f"Claim {c['claim_number']} is now being reviewed by an adjuster.")
     return _out(_get(claim_id), with_events=True)
+
+
+def _ai_note(body: DecisionIn) -> str:
+    return f" | AI assessment consulted: {body.ai_assessment}" if body.ai_assessment else ""
 
 
 @app.post("/claims/{claim_id}/decision")
@@ -200,7 +262,7 @@ async def decide(claim_id: int, body: DecisionIn, p: Principal = Depends(require
         payable = max(0.0, amount - policy["deductible"])
         db.execute("UPDATE claims SET status='approved', amount_approved=?, adjuster_notes=?, assigned_to=COALESCE(assigned_to, ?), updated_at=? WHERE id=?",
                    (payable, body.notes, p.email, utcnow(), claim_id))
-        _event(claim_id, f"admin:{p.email}", "approved", f"payable {payable:.2f} after deductible {policy['deductible']:.2f}")
+        _event(claim_id, f"admin:{p.email}", "approved", f"payable {payable:.2f} after deductible {policy['deductible']:.2f}" + _ai_note(body))
         if payable > 0:
             await call("billing", "POST", "/payouts", caller=SERVICE, json={
                 "claim_id": claim_id, "claim_number": c["claim_number"], "customer_id": c["customer_id"], "amount": payable})
@@ -210,7 +272,7 @@ async def decide(claim_id: int, body: DecisionIn, p: Principal = Depends(require
     else:
         db.execute("UPDATE claims SET status='rejected', adjuster_notes=?, assigned_to=COALESCE(assigned_to, ?), updated_at=? WHERE id=?",
                    (body.notes, p.email, utcnow(), claim_id))
-        _event(claim_id, f"admin:{p.email}", "rejected", body.notes)
+        _event(claim_id, f"admin:{p.email}", "rejected", body.notes + _ai_note(body))
         msg = f"Claim {c['claim_number']} was not approved. Reason: {body.notes}"
     await notify(SERVICE, customer_id=c["customer_id"], subject="Claim decision", body=msg)
     return _out(_get(claim_id), with_events=True)
